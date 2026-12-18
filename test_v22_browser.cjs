@@ -1,0 +1,67 @@
+// Optional local development smoke. Requires Playwright and a fresh demo app.
+const {chromium}=require('playwright');
+const assert=require('node:assert/strict');
+(async()=>{
+ const base=process.env.SMOKE_URL||'http://127.0.0.1:8765';
+ const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH||undefined,args:['--no-sandbox']});
+ const page=await browser.newPage({viewport:{width:1200,height:900}});
+ const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ const email='browser-v22@example.test', password='SmokeBrowser12345!';
+ let mapRequests=[];
+ await page.route(/^https:\/\/www\.google\.com\/maps\/embed\/v1\/place\?/,async route=>{mapRequests.push(route.request().url());await route.fulfill({contentType:'text/html',body:'<html><body>Mocked map preview (no external request)</body></html>'})});
+ try{
+  await page.goto(base+'/app.html?signup=1');
+  await page.locator('[name=company]').fill('Browser Fixture HVAC');
+  await page.locator('[name=name]').fill('Office Owner');
+  await page.locator('[name=email]').fill(email);
+  await page.locator('[name=password]').fill(password);
+  await page.getByRole('button',{name:'Register',exact:true}).click();
+  await page.getByRole('heading',{name:'Team board',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Customers',exact:true}).click();
+  await page.locator('#add [name=name]').fill('Sample House');
+  await page.locator('#add [name=address]').fill('100 Example Road, London ON');
+  await page.getByRole('button',{name:'Add customer',exact:true}).click();
+  await page.getByRole('heading',{name:'Sample House',exact:true}).waitFor();
+  assert.equal(mapRequests.length,0);
+  const address=page.getByRole('link',{name:'100 Example Road, London ON',exact:true});
+  await address.getAttribute('aria-expanded').then(async v=>{if(v===null)await page.waitForFunction(()=>document.querySelector('.map-address')?.hasAttribute('aria-expanded'))});
+  const direction=await page.getByRole('link',{name:/Get driving directions/}).getAttribute('href');
+  assert.equal(new URL(direction).searchParams.get('destination'),'100 Example Road, London ON');
+  await address.click();
+  await page.locator('iframe[title="Jobsite map"]').waitFor();
+  await page.frameLocator('iframe[title="Jobsite map"]').getByText('Mocked map preview').waitFor();
+  assert.equal(new URL(mapRequests[0]).searchParams.get('q'),'100 Example Road, London ON');
+  await page.getByRole('button',{name:'Satellite',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('iframe')?.src.includes('maptype=satellite'));
+  await page.getByRole('button',{name:'New job',exact:true}).click();
+  await page.locator('#add [name=title]').fill('Example job');
+  await page.getByRole('button',{name:'Create job',exact:true}).click();
+  await page.getByRole('heading',{name:'Example job',exact:true}).waitFor();
+  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=','base64');
+  await page.locator('#upload input[type=file]').setInputFiles([{name:'before.png',mimeType:'image/png',buffer:png},{name:'after.png',mimeType:'image/png',buffer:png}]);
+  await page.getByRole('button',{name:'Upload files'}).click();
+  await page.getByText('2 file(s) saved to customer history.').waitFor();
+  await page.getByRole('button',{name:'Customer files & job history'}).click();
+  await page.getByRole('heading',{name:'Customer files & job history'}).waitFor();
+  await page.getByText('2 photos · 2 files').waitFor();
+  assert.equal(await page.locator('.archive-grid img').count(),2);
+  await page.locator('.archive-grid').scrollIntoViewIfNeeded();
+  await page.waitForFunction(()=>[...document.querySelectorAll('.archive-grid img')].every(x=>x.complete&&x.naturalWidth>0));
+  await page.setViewportSize({width:390,height:844});
+  assert(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
+  await page.getByRole('button',{name:'Sign out',exact:true}).click();
+  await page.getByRole('button',{name:'Forgot password?'}).click();
+  await page.locator('#recover [name=email]').fill(email);
+  await page.getByRole('button',{name:'Send reset link'}).click();
+  await page.waitForFunction(()=>document.querySelector('#recovery-result')?.textContent.includes('Email recovery is not configured'));
+  await page.goto(base+'/app.html?recovery=1#reset=fixture-token');
+  await page.getByRole('heading',{name:'Choose a new password'}).waitFor();
+  assert(!page.url().includes('#reset'));
+  await page.locator('[name=new]').fill('A new password123!');
+  await page.locator('[name=confirm]').fill('Wrong password123!');
+  await page.getByRole('button',{name:'Reset password',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('#reset-result')?.textContent==='Passwords do not match.');
+  assert.deepEqual(errors,[]);
+  console.log('Browser workflow passed: register, address links, mocked map and satellite, job, multi-photo uploads, customer archive, mobile layout, reset forms.');
+ }finally{await browser.close()}
+})().catch(e=>{console.error(e);process.exit(1)})
