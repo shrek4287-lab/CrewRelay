@@ -16,7 +16,7 @@ function myJobs(all){
   <div class="grid crew-queue">${selected.map(j=>`<article class="card">
   <div class="row"><small>JOB-${j.id} · ${j.tech===me.id?'Lead':'Helper'}</small><span class="pill">${esc(j.status)}</span></div>
   <h2>${esc(j.title)}</h2><strong>${esc(j.customer_name)}</strong>
-  <p>${esc(prettyDate(j.scheduled))}</p><div class="job-meta"><span>${esc(j.type)}</span><span>${esc(j.priority)} priority</span><span>${j.photo_count} photos</span></div>
+  <p>${esc(prettyDate(j.scheduled))}</p><div class="job-meta"><span>${esc(j.type)}</span><span>${esc(j.priority)} priority</span><span>${j.photo_count} photos</span>${j.office_photos?`<b class="ref-label">${Number(j.office_photos)} from office</b>`:''}</div>
   ${j.address?`<a class="queue-address" href="${esc(mapLinks(j.address).directions)}" target="_blank" rel="noopener noreferrer" title="Get directions in Google Maps">${esc(j.address)} ↗</a>`:''}
   <div class="bar"><i style="width:${Number(j.progress)}%"></i></div><div class="row"><small>${j.progress}% checklist</small><button data-job="${j.id}">View job</button></div></article>`).join('')||'<section>No jobs in this view. Your office assigns your work.</section>'}</div>`;
   main.querySelectorAll('[data-scope]').forEach(b=>b.onclick=safe(()=>{filter=b.dataset.scope;return board()}));
@@ -141,4 +141,66 @@ function beginSync(){
   document.addEventListener('visibilitychange',resume);window.addEventListener('online',resume);
   syncStop=()=>{stopped=true;clearInterval(backup);clearInterval(retry);ws?.close();document.removeEventListener('visibilitychange',resume);window.removeEventListener('online',resume)};
   show('Connecting…');connect();
+}
+
+// Office photos are private job attachments. An empty caption still marks a reference.
+function photoPicker(){
+  return `<fieldset class="ref-picker"><legend>Office jobsite photos</legend>
+    <small>For the assigned crew only. JPEG or PNG, up to 10 MB each. Excluded from customer PDFs.</small>
+    <label>Add photos<input type="file" accept="image/jpeg,image/png" multiple></label>
+    <div class="ref-list"></div><output aria-live="polite"></output></fieldset>`;
+}
+function bindPicker(root){
+  const box=root.querySelector('.ref-picker'),picker=box.querySelector('input'),list=box.querySelector('.ref-list'),out=box.querySelector('output');
+  const rows=new Map();
+  picker.onchange=()=>{
+    out.textContent='';
+    for(const file of picker.files){
+      if(file.size>10485760||!['image/jpeg','image/png'].includes(file.type)){
+        out.textContent+=file.name+' skipped. Choose a JPEG or PNG up to 10 MB. ';continue;
+      }
+      const row=document.createElement('div');
+      row.innerHTML='<img alt="Selected photo"><label><span></span><textarea maxlength="400" rows="2" placeholder="Old furnace — check clearance on the left"></textarea></label><button type="button" class="secondary">Remove</button>';
+      row.querySelector('span').textContent='Crew note · '+file.name;
+      const img=row.querySelector('img'),url=URL.createObjectURL(file);
+      img.onload=img.onerror=()=>URL.revokeObjectURL(url);img.src=url;
+      row.querySelector('button').onclick=()=>{rows.delete(row);row.remove()};
+      list.append(row);rows.set(row,file);
+    }
+    picker.value='';
+  };
+  return async id=>{
+    const failed=[];
+    box.disabled=true;
+    try{
+      for(const [row,file] of rows){
+        out.textContent='Uploading '+file.name+'…';
+        const data=new FormData();
+        data.append('file',file);data.append('reference','true');data.append('caption',row.querySelector('textarea').value);
+        try{await api('/jobs/'+id+'/attachments',data);rows.delete(row);row.remove()}
+        catch(e){failed.push(file.name+' — '+e.message)}
+      }
+      out.textContent=failed.length?'Upload failed. '+failed.join(' · '):'Photos saved';
+      return failed;
+    }finally{box.disabled=false}
+  };
+}
+function showOfficePhotos(j,canAdd){
+  const photos=j.attachments.filter(a=>a.office_note!=null);
+  if(!canAdd&&!photos.length)return;
+  const section=document.createElement('section');section.className='office-photos';
+  section.innerHTML=`<h2>Jobsite photos from the office · ${photos.length}</h2>
+    ${photos.length?`<p>Review before starting work. Tap a photo to open it full size.</p><div class="archive-grid">${photos.map(customerFileCard).join('')}</div>`:''}
+    ${canAdd?`<form id="office-upload">${photoPicker()}<button>Save jobsite photos</button></form>`:''}`;
+  main.querySelector('h1').nextElementSibling.after(section);
+  const upload=section.querySelector('form');
+  if(upload){
+    const send=bindPicker(upload);
+    form('#office-upload',async()=>{
+      if(!upload.querySelector('.ref-list').children.length)return toast('Select a photo first.');
+      const failed=await send(j.id);
+      if(!failed.length){await detail(j.id);toast('Office photos saved')}
+      else toast('Retry the remaining photos.');
+    });
+  }
 }

@@ -34,3 +34,15 @@
 form{scroll-margin-top:20px}
 @media(min-width:1050px){nav:has(button){overflow-y:auto;flex-wrap:nowrap}}
 @media(max-width:650px){nav:has(button){flex-wrap:nowrap;overflow-x:auto;white-space:nowrap}nav button{flex:none;min-height:44px}.job-tabs button{font-size:13px;padding:8px}#auth button{margin-bottom:8px}.field-jumps button{flex:1 0 40%}input,select,textarea{font-size:16px}#identity{overflow-wrap:anywhere}.app-brand small{display:none}header{flex-wrap:wrap}}
+.office-photos,.ref-picker{border:1px solid #b9d5f6;background:#f4f9ff;border-radius:14px;min-width:0}
+.ref-picker{padding:14px;margin:16px 0;overflow-wrap:anywhere}
+.ref-picker legend,.ref-label{color:#144e95;font-weight:700}
+.ref-picker input{max-width:100%}
+.ref-list>div{display:grid;grid-template-columns:88px minmax(0,1fr);gap:10px;align-items:center;margin:12px 0}
+.ref-list img{width:88px;height:86px;object-fit:contain}
+.ref-list button{grid-column:2;justify-self:start}
+.ref-picker output{display:block;font-weight:600}
+.office-photos .archive-grid{grid-template-columns:repeat(auto-fit,minmax(min(235px,100%),1fr))}
+.office-photos .archive-file img{object-fit:contain;height:clamp(175px,35vh,340px);background:#e5edf6}
+.ref-note{white-space:pre-wrap}
+.ref-label{font-size:.85rem}

@@ -111,7 +111,7 @@ def report(i:int,r:Request):
   parts=rows(c,'SELECT * FROM parts WHERE job=?',(i,))
   history=rows(c,'SELECT * FROM asset_history WHERE job=?',(i,))
   labour=rows(c,'SELECT labor.*,users.name FROM labor JOIN users ON uid=users.id WHERE job=?',(i,))
-  attachments=rows(c,'SELECT name,path,mime FROM attachments WHERE job=? ORDER BY id',(i,))
+  attachments=rows(c,'SELECT name,path,mime FROM attachments WHERE job=? AND office_note IS NULL ORDER BY id',(i,))
  styles=getSampleStyleSheet(); navy=colors.HexColor('#13293c'); blue=colors.HexColor('#1a5fe8')
  styles.add(ParagraphStyle(name='CrewTitle',fontName='Helvetica-Bold',fontSize=22,leading=26,textColor=navy,spaceAfter=10))
  styles.add(ParagraphStyle(name='CrewHeading',fontName='Helvetica-Bold',fontSize=12,leading=15,textColor=blue,spaceBefore=14,spaceAfter=6))

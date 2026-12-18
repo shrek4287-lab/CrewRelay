@@ -8,7 +8,7 @@ from deployment import validate_settings,bind_database_mode
 from app import db
 
 PASSWORD='TestingSecurity123!'
-PNG=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=')
+PNG=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGNkYPjPwMDAxMDAwMDAAAALHwEDmIWXfgAAAABJRU5ErkJggg==')
 class SecurityTests(unittest.TestCase):
     def test_company_and_photo_permissions(self):
         c=TestClient(app)
@@ -36,6 +36,31 @@ class SecurityTests(unittest.TestCase):
         self.assertNotEqual(shared,aid);self.assertEqual(c.get('/api/attachments/'+str(shared),headers=other).status_code,200)
         r=c.post(path+'/attachments',headers=lead,data={'share':'true'},files={'file':('private.pdf',b'%PDF-1.4 sample','application/pdf')});self.assertEqual(r.status_code,200,r.text)
         self.assertEqual(len(c.get(path,headers=other).json()['attachments']),1)
+        # Office references stay private even when a job has public crew photos.
+        def reference(auth,raw=PNG,share='false'):
+            return c.post(path+'/attachments',headers=auth,data={'caption':'Check left clearance','reference':'true','share':share},files={'file':('old.png',raw,'image/png')})
+        self.assertEqual(reference(lead).status_code,403)
+        self.assertEqual(reference(office,share='true').status_code,400)
+        self.assertEqual(reference(office,b'%PDF-1.4').status_code,400)
+        self.assertEqual(reference(office,PNG[:16]).status_code,400)
+        before=c.get(path,headers=lead).json()['revision']
+        res=reference(office)
+        self.assertEqual(res.status_code,200,res.text)
+        detail=c.get(path,headers=lead).json()
+        self.assertGreater(detail['revision'],before)
+        ref=next(a for a in detail['attachments'] if a['office_note'] is not None)
+        self.assertEqual(ref['office_note'],'Check left clearance')
+        url='/api/attachments/'+str(ref['id'])+'?preview=1'
+        self.assertEqual(c.get(url,headers=lead).content,PNG)
+        self.assertEqual(c.get(url,headers=other).status_code,403)
+        self.assertEqual(c.get('/api/jobs',headers=other).json()[0]['office_photos'],0)
+        self.assertNotIn('Check left clearance',c.get(path,headers=other).text)
+        self.assertIn('Check left clearance',c.get(f'/api/customers/{cust}/files',headers=lead).text)
+        post(f'/ops/{job}/helpers',{'ids':[t2]},office)
+        self.assertEqual(c.get(url,headers=other).content,PNG)
+        self.assertEqual(c.get('/api/jobs',headers=other).json()[0]['office_photos'],1)
+        post(f'/ops/{job}/helpers',{'ids':[]},office)
+        self.assertEqual(c.get(url,headers=other).status_code,403)
         post('/team/'+str(t2)+'/revoke',{},owner)
         self.assertEqual(c.get('/api/me',headers=other).status_code,401)
         post('/login',{'email':'other@security.test','password':PASSWORD},status=401)

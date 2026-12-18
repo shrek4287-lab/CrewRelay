@@ -1,4 +1,4 @@
-# CrewRelay HVAC — GitHub hosting edition v2.3
+# CrewRelay HVAC — GitHub hosting edition v2.4
 
 CrewRelay is a mobile-friendly field service management website for HVAC
 companies. This standalone release uses Python 3.12, FastAPI, SQLite, private
@@ -18,6 +18,10 @@ and email/password company accounts. Data is not synchronized between them.
 - One CAD $50/month per company subscription, a 30-day no-card trial,
   Stripe Checkout, customer portal and verified webhooks. Subscribing starts
   paid billing immediately, even if some local trial time remains.
+
+## v2.4 office jobsite photos
+
+See [UPGRADE-v2.4.md](UPGRADE-v2.4.md) to install and test private, captioned office reference photos.
 
 ## v2.3 technician workflow
 

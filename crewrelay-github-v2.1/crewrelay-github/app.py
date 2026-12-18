@@ -45,6 +45,8 @@ with db() as c:
  if 'disabled' not in cols: c.execute('ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0')
  if 'shared' not in {r['name'] for r in c.execute('PRAGMA table_info(attachments)')}: c.execute('ALTER TABLE attachments ADD COLUMN shared INTEGER NOT NULL DEFAULT 0')
  # Additive migration: preserve all existing files and billing records.
+ if 'office_note' not in {r['name'] for r in c.execute('PRAGMA table_info(attachments)')}:
+  c.execute("ALTER TABLE attachments ADD COLUMN office_note TEXT")
  if 'created_at' not in {r['name'] for r in c.execute('PRAGMA table_info(attachments)')}:
   c.execute("ALTER TABLE attachments ADD COLUMN created_at TEXT NOT NULL DEFAULT ''")
  c.execute('CREATE TABLE IF NOT EXISTS account_links(token TEXT PRIMARY KEY,uid INTEGER,kind TEXT,expires INTEGER)')
@@ -208,7 +210,7 @@ def customer_files(i:int,r:Request,before_id:int=0):
   more=len(jobs)>20; jobs=jobs[:20]
   for j in jobs:
    own=office or bool(c.execute('SELECT 1 FROM jobs j WHERE j.id=? AND '+assigned,(j['id'],uid,uid)).fetchone())
-   j['files']=rows(c,'SELECT id,name,mime,shared,created_at FROM attachments WHERE job=?'+('' if own else " AND shared=1 AND mime LIKE 'image/%'")+' ORDER BY id DESC',(j['id'],))
+   j['files']=rows(c,'SELECT id,name,mime,shared,created_at,office_note FROM attachments WHERE job=?'+('' if own else " AND shared=1 AND mime LIKE 'image/%'")+' ORDER BY id DESC',(j['id'],))
    j['photo_count']=sum(a['mime'].startswith('image/') for a in j['files'])
   return {'customer':dict(customer),'jobs':jobs,'next_before_id':jobs[-1]['id'] if more else None}
 
@@ -225,7 +227,8 @@ def jobs(r:Request):
  with db() as c:
   u=user(r,c); return rows(c,'''SELECT j.id,j.title,j.type,j.tech,j.scheduled,j.status,j.priority,j.scheduled_end,(SELECT id FROM attachments WHERE job=j.id AND mime LIKE 'image/%' AND (shared=1 OR ?='office' OR j.tech=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.job=j.id AND h.uid=?)) ORDER BY id DESC LIMIT 1) photo_id,(SELECT GROUP_CONCAT(uid) FROM helpers WHERE job=j.id) helper_ids,CASE WHEN ? = 'office' OR j.tech=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.job=j.id AND h.uid=?) THEN customers.name ELSE NULL END customer_name,
  CASE WHEN ?='office' OR j.tech=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.job=j.id AND h.uid=?) THEN customers.address END address,
- (SELECT COUNT(*) FROM attachments WHERE job=j.id AND mime LIKE 'image/%' AND (shared=1 OR ?='office' OR j.tech=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.job=j.id AND h.uid=?))) photo_count,users.name technician,COALESCE((SELECT ROUND(100.0*AVG(done)) FROM tasks WHERE job=j.id),0) progress FROM jobs j LEFT JOIN users ON j.tech=users.id LEFT JOIN customers ON j.customer=customers.id WHERE j.company=? ORDER BY j.scheduled,j.id''',(u['role'],u['id'],u['id'],u['role'],u['id'],u['id'],u['role'],u['id'],u['id'],u['role'],u['id'],u['id'],u['company']))
+ CASE WHEN ?='office' OR j.tech=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.job=j.id AND h.uid=?) THEN (SELECT COUNT(*) FROM attachments WHERE job=j.id AND office_note IS NOT NULL) ELSE 0 END office_photos,
+ (SELECT COUNT(*) FROM attachments WHERE job=j.id AND mime LIKE 'image/%' AND (shared=1 OR ?='office' OR j.tech=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.job=j.id AND h.uid=?))) photo_count,users.name technician,COALESCE((SELECT ROUND(100.0*AVG(done)) FROM tasks WHERE job=j.id),0) progress FROM jobs j LEFT JOIN users ON j.tech=users.id LEFT JOIN customers ON j.customer=customers.id WHERE j.company=? ORDER BY j.scheduled,j.id''',(u['role'],u['id'],u['id'],u['role'],u['id'],u['id'],u['role'],u['id'],u['id'],u['role'],u['id'],u['id'],u['role'],u['id'],u['id'],u['company']))
 @app.post('/api/jobs')
 def create(v:Job,r:Request):
  with db() as c:
@@ -243,7 +246,7 @@ def detail(i:int,r:Request):
   if own: d['customer_info']=dict(c.execute('SELECT * FROM customers WHERE id=?',(j['customer'],)).fetchone())
   else:
    for k in ('customer','instructions','notes','signature','signer','signed_at','materials','access_notes','equipment_plan'): d.pop(k,None)
-  d['tasks']=rows(c,'SELECT * FROM tasks WHERE job=?',(i,)); d['equipment']=rows(c,'SELECT * FROM equipment WHERE job=?',(i,)) if own else []; d['attachments']=rows(c,'SELECT id,name,mime,shared,created_at FROM attachments WHERE job=?'+('' if own else " AND mime LIKE 'image/%' AND shared=1"),(i,)); return d
+  d['tasks']=rows(c,'SELECT * FROM tasks WHERE job=?',(i,)); d['equipment']=rows(c,'SELECT * FROM equipment WHERE job=?',(i,)) if own else []; d['attachments']=rows(c,'SELECT id,name,mime,shared,created_at,office_note FROM attachments WHERE job=?'+('' if own else " AND mime LIKE 'image/%' AND shared=1"),(i,)); return d
 @app.post('/api/jobs/{i}/dispatch')
 def dispatch(i:int,v:Dispatch,r:Request):
  with db() as c:
@@ -296,15 +299,24 @@ def sign(i:int,v:Signature,r:Request):
   u=user(r,c); mutable(job(c,u,i,True)); c.execute('UPDATE jobs SET signature=?,signer=?,signed_at=CURRENT_TIMESTAMP,version=version+1 WHERE id=?',(v.image,v.signer,i)); audit(c,u,i,'Customer acknowledgment signed')
  return {'ok':True}
 @app.post('/api/jobs/{i}/attachments')
-async def upload(i:int,r:Request,file:UploadFile=File(...),share:bool=Form(False)):
- with db() as c: u=user(r,c); mutable(job(c,u,i,True))
+async def upload(i:int,r:Request,file:UploadFile=File(...),share:bool=Form(False),reference:bool=Form(False),caption:str=Form('',max_length=400)):
+ with db() as c: u=user(r,c,reference); mutable(job(c,u,i,True))
  raw=await file.read(10*1024*1024+1)
  if len(raw)>10*1024*1024: fail(413,'10 MB limit')
  mime= 'image/png' if raw.startswith(b'\x89PNG\r\n\x1a\n') else 'image/jpeg' if raw.startswith(b'\xff\xd8\xff') else 'application/pdf' if raw.startswith(b'%PDF-') else None
  if not mime: fail(400,'PNG, JPEG or PDF only')
+ if reference:
+  if share or not mime.startswith('image/'): fail(400,'Office photos must be private JPEG or PNG images')
+  from io import BytesIO
+  from PIL import Image
+  try:
+   with Image.open(BytesIO(raw),formats=['JPEG','PNG']) as img:
+    if img.width*img.height>50000000: fail(400,'Use an image under 50 megapixels')
+    img.verify()
+  except (OSError,ValueError,SyntaxError,Image.DecompressionBombError): fail(400,'Invalid or damaged photo')
  name=Path(file.filename or 'attachment').name[:180]; path=secrets.token_hex(24)
  with db() as c:
-  u=user(r,c); mutable(job(c,u,i,True)); (DATA/'files'/path).write_bytes(raw); c.execute('INSERT INTO attachments(job,name,path,mime,shared,created_at) VALUES(?,?,?,?,?,CURRENT_TIMESTAMP)',(i,name,path,mime,int(share and mime.startswith('image/')))); audit(c,u,i,'Attachment added')
+  u=user(r,c,reference); mutable(job(c,u,i,True)); (DATA/'files'/path).write_bytes(raw); c.execute('INSERT INTO attachments(job,name,path,mime,shared,created_at,office_note) VALUES(?,?,?,?,?,CURRENT_TIMESTAMP,?)',(i,name,path,mime,int(share and mime.startswith('image/')),caption.strip() if reference else None)); audit(c,u,i,'Office jobsite photo added' if reference else 'Attachment added')
  return {'ok':True}
 @app.get('/api/attachments/{i}')
 def attachment(i:int,r:Request,preview:bool=False):

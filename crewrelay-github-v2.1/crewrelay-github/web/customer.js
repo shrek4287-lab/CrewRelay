@@ -56,7 +56,7 @@ function customerFileCard(file){
   const id=Number(file.id), image=file.mime.startsWith('image/'), url='/api/attachments/'+id;
   const date=file.created_at?prettyDate(file.created_at.replace(' ','T')+'Z'):'Upload date not recorded';
   return `<article class="archive-file">${image?`<a href="${url}?preview=1" target="_blank" rel="noopener noreferrer"><img src="${url}?preview=1" loading="lazy" alt="${esc(file.name)}"></a>`:'<div class="file-icon">PDF</div>'}
-  <strong>${esc(file.name)}</strong><small>${esc(date)}</small><a class="link-button secondary-link" href="${url}" download>Download</a></article>`;
+  ${file.office_note!=null?`<b class="ref-label">Office reference</b><strong class="ref-note">${esc(file.office_note||file.name)}</strong>`:`<strong>${esc(file.name)}</strong>`}<small>${esc(date)}</small><a class="link-button secondary-link" href="${url}" download>Download</a></article>`;
 }
 async function openCustomerArchive(id,back,backLabel='Back'){
   view='customer-files';
