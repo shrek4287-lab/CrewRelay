@@ -7,18 +7,20 @@ function myJobs(all){
   const jobs=all.filter(j=>j.tech===me.id||String(j.helper_ids||'').split(',').includes(String(me.id)));
   const upcoming=j=>!finished(j.status);
   const isToday=j=>upcoming(j)&&j.scheduled?.slice(0,10)===today;
-  const rank=j=>['On site','In progress','En route'].includes(j.status)?0:isToday(j)?1:finished(j.status)?3:2;
-  jobs.sort((a,b)=>rank(a)-rank(b)||(a.scheduled||'z').localeCompare(b.scheduled||'z'));
+  const group=j=>finished(j.status)?'History':['On site','In progress','En route'].includes(j.status)?'Underway':j.status==='On hold'?'On hold':isToday(j)?'Today':!j.scheduled?'Unscheduled':j.scheduled.slice(0,10)<today?'Past due':'Upcoming';
+  const rank=j=>['Underway','Today','Past due','On hold','Upcoming','Unscheduled','History'].indexOf(group(j));
+  jobs.sort((a,b)=>rank(a)-rank(b)||(finished(a.status)?-1:1)*(a.scheduled||'').localeCompare(b.scheduled||''));
   const tabs={Open:upcoming,Today:isToday,History:j=>finished(j.status),All:()=>true};
   const selected=jobs.filter(tabs[filter]||tabs.Open);
+  const sections=[...new Set(selected.map(group))];
   main.innerHTML=`<div class="row"><h1>My jobs</h1><span class="muted">${esc(new Date().toLocaleDateString(undefined,{weekday:'long',month:'short',day:'numeric'}))}</span></div>
   <div class="job-tabs">${Object.entries(tabs).map(([name,test])=>`<button type="button" class="${filter===name?'':'secondary'}" aria-pressed="${filter===name}" data-scope="${name}">${name} · ${jobs.filter(test).length}</button>`).join('')}</div>
-  <div class="grid crew-queue">${selected.map(j=>`<article class="card">
+  ${sections.map(name=>`<h2 class="queue-group">${name}</h2><div class="grid crew-queue">${selected.filter(j=>group(j)===name).map(j=>`<article class="card">
   <div class="row"><small>JOB-${j.id} · ${j.tech===me.id?'Lead':'Helper'}</small><span class="pill">${esc(j.status)}</span></div>
   <h2>${esc(j.title)}</h2><strong>${esc(j.customer_name)}</strong>
   <p>${esc(prettyDate(j.scheduled))}</p><div class="job-meta"><span>${esc(j.type)}</span><span>${esc(j.priority)} priority</span><span>${j.photo_count} photos</span>${j.office_photos?`<b class="ref-label">${Number(j.office_photos)} from office</b>`:''}</div>
   ${j.address?`<a class="queue-address" href="${esc(mapLinks(j.address).directions)}" target="_blank" rel="noopener noreferrer" title="Get directions in Google Maps">${esc(j.address)} ↗</a>`:''}
-  <div class="bar"><i style="width:${Number(j.progress)}%"></i></div><div class="row"><small>${j.progress}% checklist</small><button data-job="${j.id}">View job</button></div></article>`).join('')||'<section>No jobs in this view. Your office assigns your work.</section>'}</div>`;
+  <div class="bar"><i style="width:${Number(j.progress)}%"></i></div><div class="row"><small>${j.progress}% checklist</small><button data-job="${j.id}">${group(j)==='Underway'?'Continue job':finished(j.status)?'Review job':'View job'}</button></div></article>`).join('')}</div>`).join('')||'<section>No jobs in this view. Your office assigns your work.</section>'}`;
   main.querySelectorAll('[data-scope]').forEach(b=>b.onclick=safe(()=>{filter=b.dataset.scope;return board()}));
   main.querySelectorAll('[data-job]').forEach(b=>b.onclick=safe(()=>detail(+b.dataset.job)));
 }
@@ -53,7 +55,7 @@ function installFieldTools(j,o){
     f.addEventListener('input',mark);f.addEventListener('change',mark);
     f.querySelector('canvas')?.addEventListener('pointerdown',mark);
   }
-  if(!j.editable||finished(j.status))return;
+  if(me.role==='tech'||!j.editable||finished(j.status))return;
   const work=$('#work'), next={'Assigned':['En route','En route'],'En route':['On site','Arrived'],'On site':['In progress','Start work'],'On hold':['In progress','Resume work'],'In progress':['Completed','Complete job']}[j.status];
   const box=document.createElement('section');box.className='field-tools';
   box.innerHTML='<div class="field-actions"></div><div class="field-jumps"></div>';
@@ -203,4 +205,152 @@ function showOfficePhotos(j,canAdd){
       else toast('Retry the remaining photos.');
     });
   }
+}
+
+// Job status is shared. Time entries belong to each crew member.
+function fieldPlan(j,o,uid){
+  const active=o.labor.filter(x=>!x.departure),mine=active.some(x=>x.uid===uid);
+  const hoursLogged=o.labor.some(x=>x.uid===uid);
+  const left=j.tasks.filter(x=>!x.done).length;
+  const blocked=left>0||!j.signature||active.length>0||j.status!=='In progress';
+  const next={
+    Assigned:['En route','En route','Review the instructions and office photos before leaving.'],
+    'En route':['Arrived','On site','Mark arrival once you reach the site.'],
+    'On site':['Start work','In progress',mine?'Your clock is running.':'Clock in to record your time on site.'],
+    'On hold':['Resume work','In progress','Check crew comments before resuming.']
+  }[j.status];
+  const pane=finished(j.status)?'Finish':j.status==='In progress'?(left?'Work':'Finish'):'Brief';
+  return {mine,active,left,blocked,next,pane,hoursLogged};
+}
+
+function technicianGuide(j,o,ops,saved,refresh,prevY){
+  const plan=fieldPlan(j,o,me.id),final=finished(j.status),work=$('#work');
+  const host=document.createElement('div');
+  host.className='tech-guide';host.dataset.guide=j.id;host.dataset.status=j.status;
+  const tabs=['Brief','Work','Photos','Crew','Finish'],panels={};
+  const info=main.querySelector('h1').nextElementSibling;
+  info.after(host);
+  const actions=document.createElement('div'),bar=document.createElement('div');
+  actions.className='guide-actions';bar.className='guide-tabs';bar.setAttribute('role','group');bar.setAttribute('aria-label','Job sections');
+  host.append(actions,bar);
+  for(const key of tabs){
+    const panel=document.createElement('div');panel.className='guide-panel';panel.id='pane-'+key;
+    panels[key]=panel;host.append(panel);
+  }
+  function show(key,scroll=true){
+    host.dataset.pane=key;
+    for(const b of bar.children){
+      const on=b.dataset.key===key;
+      b.setAttribute('aria-pressed',String(on));panels[b.dataset.key].hidden=!on;
+    }
+    if(scroll)bar.scrollIntoView({block:'start'});
+  }
+  function button(parent,label,handler,secondary=false){
+    const b=document.createElement('button');b.type='button';b.textContent=label;
+    if(secondary)b.className='secondary';
+    b.onclick=safe(handler);parent.append(b);return b;
+  }
+  for(const key of tabs){
+    const b=button(bar,key,()=>show(key));b.dataset.key=key;b.setAttribute('aria-controls','pane-'+key);
+  }
+  const tool=key=>main.querySelector('[data-tool="'+key+'"]');
+  const brief=tool('Brief'),office=main.querySelector('.office-photos');
+  const phone=(j.customer_info.phone||'').replace(/[^0-9+]/g,'');
+  if(phone){
+    const call=document.createElement('a');call.href='tel:'+phone;call.className='link-button secondary-link';call.textContent='Call customer';
+    brief.querySelector('p').append(' ',call);
+  }
+  panels.Brief.append(brief);
+  if(office){
+    const link=button(brief,'Review office photos · '+j.attachments.filter(x=>x.office_note!=null).length,()=>office.scrollIntoView({block:'start'}),true);
+    brief.querySelector('h2').after(link);panels.Brief.append(office);
+  }
+  panels.Work.append(tool('Work'));panels.Photos.append(tool('Photos'));
+  const sign=tool('Finish');
+  // Move the existing forms intact so their handlers and unsaved inputs survive tab changes.
+  const groups={};let group;
+  for(const node of [...ops.childNodes]){
+    if(node.dataset?.group)group=groups[node.dataset.group]=document.createElement('div');
+    if(group)group.append(node);
+  }
+  const folds=[];
+  function fold(parent,key,label,...nodes){
+    const box=document.createElement('details');box.className='guide-fold';box.dataset.fold=key;
+    const title=document.createElement('summary');title.textContent=label;
+    box.append(title,...nodes.filter(Boolean));parent.append(box);folds.push(box);
+    box.open=(saved?.open||'').split(',').includes(key);
+    box.ontoggle=()=>{host.dataset.open=folds.filter(x=>x.open).map(x=>x.dataset.fold).join(',')};
+  }
+  const part=groups.Readings?.querySelector('#part'),asset=groups.Readings?.querySelector('#asset'),comment=groups.Readings?.querySelector('#comment');
+  fold(panels.Work,'equipment','Equipment & service history',tool('Equipment'),groups.History,asset);
+  fold(panels.Work,'parts','Materials · '+o.parts.length,groups.Parts,part);
+  if(groups.Readings)fold(panels.Work,'readings','Commissioning readings',groups.Readings);
+  const crew=document.createElement('section');crew.innerHTML='<h2>Crew updates</h2>';
+  if(comment)crew.append(comment);
+  crew.append(groups.Records,groups.Helpers);panels.Crew.append(crew);
+  fold(panels.Crew,'timeline','Job timeline',groups.Timeline);
+  const report=groups.Time.querySelector('#report');
+  for(const b of groups.Time.querySelectorAll('#clockin,#clockout'))b.remove();
+  ops.remove();
+  const check=document.createElement('section');check.className='handoff';
+  check.innerHTML=`<h2>${final?esc(j.status):'Ready to finish?'}</h2>
+    <p>${plan.left?plan.left+' checklist items left':'✓ Checklist complete'}</p>
+    <p>${j.signature?'✓ Signed by '+esc(j.signer):'Customer signature missing'}</p>
+    <p>${plan.active.length?'Still clocked in · '+plan.active.map(x=>esc(x.name)).join(', '):'No active crew clocks'}</p>
+    ${!plan.hoursLogged?'<small>No time recorded for you on this job.</small>':''}
+    ${!final&&j.status!=='In progress'?'<p>Start or resume work before completing this job.</p>':''}`;
+  panels.Finish.append(check,sign);
+  fold(panels.Finish,'time','Crew time entries',groups.Time);
+  if(report)check.append(report);
+  if(final&&j.notes){const text=document.createElement('p');text.textContent=j.notes;tool('Work').append(text)}
+  if(!final){
+    // Completion always goes through the reviewed Finish screen.
+    work.querySelector('option[value="Completed"]')?.remove();
+    const setAction=async(status,clock)=>{
+      if(draftForms().length){
+        const f=draftForms()[0];const parent=f.closest('.guide-panel');
+        if(parent)show(parent.id.slice(5));
+        const d=f.closest('details');if(d)d.open=true;
+        f.scrollIntoView({block:'center'});return toast('Save these edits first.');
+      }
+      if(host.dataset.saving)return;
+      if(status==='Completed'&&!confirm('Complete this job and send it to the office?'))return;
+      host.dataset.saving='1';
+      const controls=[...host.querySelectorAll('input,textarea,select,button')].filter(x=>!x.disabled);
+      controls.forEach(x=>x.disabled=true);
+      try{
+        if(clock)await api('/ops/'+j.id+'/clock/'+clock,{});
+        else await api('/jobs/'+j.id+'/work',{status,version:j.version,notes:j.notes||'',done:j.tasks.filter(x=>x.done).map(x=>x.id)});
+        if(view==='detail'&&currentJob===j.id)await detail(j.id);
+        toast(clock?'Clocked '+clock:status==='Completed'?'Completed · sent to office':status);
+      }finally{delete host.dataset.saving;controls.forEach(x=>x.disabled=false)}
+    };
+    const hint=document.createElement('p');actions.append(hint);
+    hint.textContent=plan.next?.[2]||(plan.left?plan.left+' checklist items left. Save your work as you go.':'Review your photos and collect the customer signature.');
+    if(plan.next)button(actions,plan.next[0],()=>setAction(plan.next[1]));
+    else if(j.status==='In progress')button(actions,plan.left?'Open checklist':'Review & finish',()=>show(plan.left?'Work':'Finish'));
+    button(actions,plan.mine?'Clock out':'Clock in',()=>setAction(null,plan.mine?'out':'in'),true);
+    if(plan.left)button(check,'Return to checklist',()=>show('Work'),true);
+    if(plan.mine)button(check,'Clock out',()=>setAction(null,'out'),true);
+    if(!plan.blocked)button(check,'Complete job',()=>setAction('Completed'));
+    if(j.signature){
+      const form=sign.querySelector('form');if(form){form.hidden=true;button(sign,'Replace signature',()=>{form.hidden=false},true)}
+    }
+  }else{
+    button(actions,'Return to my jobs',()=>navigate('My jobs'));
+  }
+  const stageChanged=saved&&saved.status!==j.status;
+  const key=saved&&!stageChanged?saved.pane:plan.pane;
+  host.dataset.open=folds.filter(x=>x.open).map(x=>x.dataset.fold).join(',');
+  host.addEventListener('input',()=>{
+    for(const b of bar.children)b.classList.toggle('unsaved',!!panels[b.dataset.key].querySelector('form[data-dirty]'));
+  });
+  if(!final){
+    const tag=document.createElement('small');tag.className='clock-state';
+    tag.textContent=plan.mine?'● Clocked in':'○ Clocked out';
+    actions.append(tag);
+  }
+  show(tabs.includes(key)?key:'Brief',false);
+  if(!saved||stageChanged)window.scrollTo(0,0);
+  else if(refresh)window.scrollTo(0,prevY);
 }

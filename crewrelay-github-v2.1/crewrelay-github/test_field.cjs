@@ -30,3 +30,23 @@ assert.match(rendered,/Jobsite photos from the office/);
 assert.doesNotMatch(rendered,/office-upload/);
 assert.match(context.photoPicker(),/multiple/);
 console.log('Office photo labels, preview, technician access and queue count passed.');
+const task={status:'Assigned',tasks:[{done:0}],signature:null},ops={labor:[]};
+const plan=()=>context.fieldPlan(task,ops,7);
+assert.equal(plan().pane,'Brief');
+for(const status of ['En route','On site','In progress']){
+ assert.equal(plan().next[1],status); task.status=status;
+}
+assert.equal(plan().pane,'Work');
+assert.equal(plan().blocked,true);
+task.tasks[0].done=1;
+assert.equal(plan().pane,'Finish');
+assert.equal(plan().blocked,true);
+task.signature='signed';ops.labor.push({uid:7},{uid:8});
+assert.equal(plan().mine,true);
+ops.labor[0].departure='17:00';
+assert.equal(plan().mine,false);assert.equal(plan().blocked,true);
+ops.labor[1].departure='17:01';
+assert.equal(plan().blocked,false);
+task.status='On hold';assert.equal(plan().blocked,true);assert.equal(plan().next[1],'In progress');
+task.status='Completed';assert.equal(plan().pane,'Finish');assert.equal(plan().blocked,true);
+console.log('Technician stages, shared clocks, hold and handoff checks passed.');
