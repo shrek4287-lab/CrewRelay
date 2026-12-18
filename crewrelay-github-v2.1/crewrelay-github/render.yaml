@@ -1,0 +1,22 @@
+# FREE ephemeral demo. Never use for real customer records or live payments.
+services:
+  - type: web
+    name: crewrelay-demo
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn launch:app --host 0.0.0.0 --port $PORT --limit-concurrency 32 --timeout-keep-alive 10
+    healthCheckPath: /health
+    envVars:
+      - key: BILLING_MODE
+        value: demo
+      - key: ALLOW_REGISTRATION
+        value: "1"
+      - key: DATA_DIR
+        value: /tmp/crewrelay-demo
+      - key: ENABLE_LIVE_PAYMENTS
+        value: "0"
+      - key: PERSISTENT_STORAGE_CONFIRMED
+        value: "0"
+      - key: PYTHON_VERSION
+        value: "3.12.9"

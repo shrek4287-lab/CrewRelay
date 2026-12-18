@@ -1,0 +1,289 @@
+import os, sqlite3, secrets, hashlib, hmac, time, json, base64, re
+from pathlib import Path
+from contextlib import contextmanager
+from fastapi import FastAPI, Request, HTTPException, UploadFile, File, Form
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+import billing_state
+from deployment import validate_settings,bind_database_mode,public_url,secure_cookie
+from security import BodyLimitMiddleware
+DEPLOYMENT_MODE=validate_settings()
+ROOT=Path(__file__).parent; DATA=Path(os.getenv('DATA_DIR',str(ROOT/'data'))); DATA.mkdir(parents=True,exist_ok=True); (DATA/'files').mkdir(exist_ok=True)
+app=FastAPI(title='CrewRelay HVAC',docs_url=None,redoc_url=None,openapi_url=None)
+app.add_middleware(BodyLimitMiddleware)
+@contextmanager
+def db():
+ c=sqlite3.connect(DATA/'crewrelay.db',timeout=15); c.row_factory=sqlite3.Row; c.execute('PRAGMA foreign_keys=ON'); c.execute('BEGIN IMMEDIATE') if not initializing else None
+ try:
+  with c: yield c
+ finally: c.close()
+initializing=True
+with db() as c:
+ c.executescript('''PRAGMA journal_mode=WAL;
+ CREATE TABLE IF NOT EXISTS companies(id INTEGER PRIMARY KEY,name TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,company INTEGER REFERENCES companies(id),name TEXT,email TEXT UNIQUE,password TEXT,role TEXT CHECK(role IN ('office','tech')));
+ CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,uid INTEGER REFERENCES users(id),expires INTEGER);
+ CREATE TABLE IF NOT EXISTS customers(id INTEGER PRIMARY KEY,company INTEGER REFERENCES companies(id),name TEXT,phone TEXT,email TEXT,address TEXT);
+ CREATE TABLE IF NOT EXISTS jobs(id INTEGER PRIMARY KEY,company INTEGER REFERENCES companies(id),customer INTEGER REFERENCES customers(id),tech INTEGER REFERENCES users(id),title TEXT,type TEXT,instructions TEXT,scheduled TEXT,status TEXT,notes TEXT DEFAULT '',signature TEXT DEFAULT '',signer TEXT DEFAULT '',signed_at TEXT DEFAULT '',version INTEGER DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY,job INTEGER REFERENCES jobs(id),label TEXT,done INTEGER DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS equipment(id INTEGER PRIMARY KEY,job INTEGER REFERENCES jobs(id),manufacturer TEXT,model TEXT,serial TEXT);
+ CREATE TABLE IF NOT EXISTS attachments(id INTEGER PRIMARY KEY,job INTEGER REFERENCES jobs(id),name TEXT,path TEXT,mime TEXT);
+ CREATE TABLE IF NOT EXISTS activity(id INTEGER PRIMARY KEY,company INTEGER,job INTEGER,uid INTEGER,action TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP);
+ CREATE TABLE IF NOT EXISTS attempts(key TEXT PRIMARY KEY,count INTEGER,until INTEGER);''')
+with db() as c:
+ for name,default in [('priority','Normal'),('scheduled_end',''),('materials',''),('access_notes',''),('equipment_plan','')]:
+  if name not in {r['name'] for r in c.execute('PRAGMA table_info(jobs)')}:
+   c.execute(f"ALTER TABLE jobs ADD COLUMN {name} TEXT NOT NULL DEFAULT '{default}'")
+initializing=False
+with db() as c:
+ bind_database_mode(c,DEPLOYMENT_MODE)
+ cols={r['name'] for r in c.execute('PRAGMA table_info(users)')}
+ if 'is_owner' not in cols:
+  c.execute('ALTER TABLE users ADD COLUMN is_owner INTEGER NOT NULL DEFAULT 0')
+  c.execute("UPDATE users SET is_owner=1 WHERE id IN (SELECT MIN(id) FROM users WHERE role='office' GROUP BY company)")
+ if 'disabled' not in cols: c.execute('ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0')
+ if 'shared' not in {r['name'] for r in c.execute('PRAGMA table_info(attachments)')}: c.execute('ALTER TABLE attachments ADD COLUMN shared INTEGER NOT NULL DEFAULT 0')
+ c.execute('CREATE INDEX IF NOT EXISTS jobs_company_schedule ON jobs(company,scheduled)')
+ c.execute('CREATE INDEX IF NOT EXISTS attachments_job ON attachments(job)')
+ c.execute('CREATE INDEX IF NOT EXISTS tasks_job ON tasks(job)')
+ c.execute('CREATE INDEX IF NOT EXISTS activity_company ON activity(company,id)')
+ billing_state.init(c)
+def fail(code,msg): raise HTTPException(code,msg)
+def password(p,s=None):
+ s=s or secrets.token_hex(16); return s+':'+hashlib.scrypt(p.encode(),salt=bytes.fromhex(s),n=16384,r=8,p=1).hex()
+def verify(p,v): return hmac.compare_digest(password(p,v.split(':')[0]),v)
+def tokenhash(t): return hashlib.sha256(t.encode()).hexdigest()
+def request_token(r):
+ auth=r.headers.get('Authorization','')
+ if auth.startswith('Bearer '): return auth[7:]
+ return r.cookies.get('crewrelay_session','')
+def require_origin(r):
+ expected=public_url()
+ # Local test and browser origin are permitted only when the URL matches.
+ if r.headers.get('origin')!=expected: fail(403,'Request origin not allowed')
+def user(r,c,office=False):
+ t=request_token(r)
+ if not r.headers.get('Authorization','').startswith('Bearer ') and r.method not in ('GET','HEAD','OPTIONS'): require_origin(r)
+ u=c.execute('SELECT users.* FROM sessions JOIN users ON uid=users.id WHERE token=? AND expires>? AND users.disabled=0',(tokenhash(t),int(time.time()))).fetchone()
+ if not u: fail(401,'Sign in required')
+ if office and u['role']!='office': fail(403,'Office only')
+ # Billing management, password changes and clock-out remain available in read-only mode.
+ if r.method not in ('GET','HEAD','OPTIONS') and not r.url.path.startswith('/api/billing/') and r.url.path!='/api/password' and not r.url.path.endswith('/clock/out') and not (r.url.path.startswith('/api/team/') and r.url.path.endswith('/revoke')):
+  if not billing_state.state(c,u['company'])['writable']: fail(402,'Subscription required. Existing records remain available; contact your office to renew.')
+ return u
+def owner(r,c):
+ u=user(r,c,True)
+ if not u['is_owner']: fail(403,'Only the company owner can manage team access or billing')
+ return u
+def job(c,u,i,write=False):
+ j=c.execute('SELECT * FROM jobs WHERE id=? AND company=?',(i,u['company'])).fetchone()
+ if not j: fail(404,'Job not found')
+ if write and u['role']!='office' and j['tech']!=u['id'] and not c.execute('SELECT 1 FROM helpers WHERE job=? AND uid=?',(j['id'],u['id'])).fetchone(): fail(403,'Not your assigned job')
+ return j
+def audit(c,u,i,a): c.execute('INSERT INTO activity(company,job,uid,action) VALUES(?,?,?,?)',(u['company'],i,u['id'],a))
+def rows(c,q,args=()): return [dict(x) for x in c.execute(q,args)]
+class Login(BaseModel):
+ email:str=Field(max_length=254); password:str=Field(min_length=1,max_length=128)
+class Register(Login):
+ name:str=Field(min_length=1,max_length=120); company:str=Field(min_length=1,max_length=120)
+class Team(Login):
+ name:str=Field(min_length=1,max_length=120); role:str='tech'
+class Customer(BaseModel):
+ name:str=Field(min_length=1,max_length=120); phone:str=''; email:str=''; address:str=Field(min_length=1,max_length=500)
+class Job(BaseModel):
+ customer:int; tech:int|None=None; title:str=Field(min_length=1,max_length=160); type:str; instructions:str=''; scheduled:str=''
+ priority:str=Field(default='Normal',pattern='^(Low|Normal|High|Emergency)$')
+ scheduled_end:str=Field(default='',max_length=40)
+ materials:str=Field(default='',max_length=10000)
+ access_notes:str=Field(default='',max_length=5000)
+ equipment_plan:str=Field(default='',max_length=5000)
+class Dispatch(BaseModel):
+ tech:int|None=None; scheduled:str=''
+class Work(BaseModel):
+ status:str; notes:str=Field(max_length=20000); done:list[int]; version:int
+class Equipment(BaseModel):
+ manufacturer:str=Field(max_length=120); model:str=Field(max_length=120); serial:str=Field(max_length=120)
+class Signature(BaseModel):
+ signer:str=Field(min_length=1,max_length=120); image:str=Field(max_length=500000)
+def adduser(c,company,name,email,p,role,is_owner=False):
+ if len(p)<12: fail(400,'Password needs 12 characters')
+ if role not in ('office','tech'): fail(400,'Invalid role')
+ if not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+',email.strip()): fail(400,'Enter a valid email address')
+ try: return c.execute('INSERT INTO users(company,name,email,password,role,is_owner) VALUES(?,?,?,?,?,?)',(company,name,email.strip().lower(),password(p),role,int(is_owner))).lastrowid
+ except sqlite3.IntegrityError: fail(409,'Email already used')
+@app.post('/api/register')
+def register(v:Register,r:Request):
+ if os.getenv('ALLOW_REGISTRATION','0' if billing_state.mode()=='live' else '1')!='1': fail(403,'Registration disabled')
+ with db() as c:
+  key='register:'+ (r.client.host if r.client else 'unknown'); now=int(time.time())
+  attempt=c.execute('SELECT * FROM attempts WHERE key=?',(key,)).fetchone()
+  if attempt and attempt['until']>now and attempt['count']>=15: fail(429,'Too many registrations. Try again later.')
+  c.execute('INSERT INTO attempts VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET count=CASE WHEN until>? THEN count+1 ELSE 1 END,until=CASE WHEN until>? THEN until ELSE excluded.until END',(key,now+3600,now,now))
+  co=c.execute('INSERT INTO companies(name) VALUES(?)',(v.company,)).lastrowid; adduser(c,co,v.name,v.email,v.password,'office',True); billing_state.ensure(c,co)
+ return {'ok':True}
+@app.post('/api/login')
+def login(v:Login,r:Request):
+ key=(r.client.host if r.client else 'unknown'); now=int(time.time()); email=v.email.strip().lower()
+ with db() as c:
+  a=c.execute('SELECT * FROM attempts WHERE key=?',(key,)).fetchone()
+  if a and a['until']>now and a['count']>=20: fail(429,'Try again in 15 minutes')
+  c.execute('INSERT INTO attempts VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET count=CASE WHEN until>? THEN count+1 ELSE 1 END,until=CASE WHEN until>? THEN until ELSE excluded.until END',(key,now+900,now,now))
+  u=c.execute('SELECT * FROM users WHERE email=? AND disabled=0',(email,)).fetchone()
+  if not u or not verify(v.password,u['password']): return JSONResponse({'detail':'Invalid credentials'},401)
+  c.execute('DELETE FROM attempts WHERE key=?',(key,)); t=secrets.token_urlsafe(32); c.execute('DELETE FROM sessions WHERE expires<=?',(now,)); c.execute('INSERT INTO sessions VALUES(?,?,?)',(tokenhash(t),u['id'],now+43200))
+  if r.headers.get('X-CrewRelay-Session')=='cookie':
+   require_origin(r); response=JSONResponse({'ok':True}); response.set_cookie('crewrelay_session',t,max_age=43200,httponly=True,secure=secure_cookie(r),samesite='lax',path='/'); return response
+  return {'token':t}
+@app.post('/api/logout')
+def logout(r:Request):
+ if not r.headers.get('Authorization','').startswith('Bearer '): require_origin(r)
+ with db() as c: c.execute('DELETE FROM sessions WHERE token=?',(tokenhash(request_token(r)),))
+ response=JSONResponse({'ok':True}); response.delete_cookie('crewrelay_session',path='/',httponly=True,secure=secure_cookie(r),samesite='lax'); return response
+@app.get('/api/me')
+def me(r:Request):
+ with db() as c:
+  u=user(r,c); result={k:u[k] for k in ('id','name','role','company','is_owner')}; result['company_name']=c.execute('SELECT name FROM companies WHERE id=?',(u['company'],)).fetchone()[0]; result['billing']=billing_state.state(c,u['company']); return result
+class PasswordChange(BaseModel):
+ current:str=Field(max_length=128); new:str=Field(min_length=12,max_length=128)
+@app.post('/api/password')
+def change_password(v:PasswordChange,r:Request):
+ with db() as c:
+  u=user(r,c)
+  if not verify(v.current,u['password']): fail(400,'Incorrect current password')
+  c.execute('UPDATE users SET password=? WHERE id=?',(password(v.new),u['id']))
+  c.execute('DELETE FROM sessions WHERE uid=?',(u['id'],))
+ return {'ok':True}
+@app.get('/api/team')
+def team(r:Request):
+ with db() as c:
+  u=user(r,c); return rows(c,'SELECT id,name,role,is_owner,disabled FROM users WHERE company=?',(u['company'],))
+@app.post('/api/team')
+def addteam(v:Team,r:Request):
+ with db() as c:
+  u=owner(r,c); return {'id':adduser(c,u['company'],v.name,v.email,v.password,v.role)}
+@app.post('/api/team/{i}/revoke')
+def revoke_team(i:int,r:Request):
+ with db() as c:
+  u=owner(r,c); target=c.execute('SELECT * FROM users WHERE id=? AND company=?',(i,u['company'])).fetchone()
+  if not target: fail(404,'Team member not found')
+  if target['is_owner']: fail(409,'Cannot revoke the company owner')
+  if c.execute('SELECT 1 FROM labor WHERE uid=? AND departure IS NULL',(i,)).fetchone(): fail(409,'Clock out this team member first')
+  c.execute('UPDATE users SET disabled=1 WHERE id=?',(i,)); c.execute('DELETE FROM sessions WHERE uid=?',(i,))
+  return {'ok':True}
+@app.get('/api/customers')
+def customers(r:Request):
+ with db() as c:
+  u=user(r,c,True); return rows(c,'SELECT * FROM customers WHERE company=?',(u['company'],))
+@app.post('/api/customers')
+def customer(v:Customer,r:Request):
+ with db() as c:
+  u=user(r,c,True); return {'id':c.execute('INSERT INTO customers(company,name,phone,email,address) VALUES(?,?,?,?,?)',(u['company'],v.name,v.phone,v.email,v.address)).lastrowid}
+def checktech(c,u,t):
+ if t is not None and not c.execute("SELECT 1 FROM users WHERE id=? AND company=? AND role='tech' AND disabled=0",(t,u['company'])).fetchone(): fail(400,'Invalid technician')
+@app.get('/api/jobs')
+def jobs(r:Request):
+ with db() as c:
+  u=user(r,c); return rows(c,'''SELECT j.id,j.title,j.type,j.tech,j.scheduled,j.status,j.priority,j.scheduled_end,(SELECT id FROM attachments WHERE job=j.id AND mime LIKE 'image/%' AND (shared=1 OR ?='office' OR j.tech=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.job=j.id AND h.uid=?)) ORDER BY id DESC LIMIT 1) photo_id,(SELECT GROUP_CONCAT(uid) FROM helpers WHERE job=j.id) helper_ids,CASE WHEN ? = 'office' OR j.tech=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.job=j.id AND h.uid=?) THEN customers.name ELSE NULL END customer_name,(SELECT COUNT(*) FROM attachments WHERE job=j.id AND mime LIKE 'image/%' AND (shared=1 OR ?='office' OR j.tech=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.job=j.id AND h.uid=?))) photo_count,users.name technician,COALESCE((SELECT ROUND(100.0*AVG(done)) FROM tasks WHERE job=j.id),0) progress FROM jobs j LEFT JOIN users ON j.tech=users.id LEFT JOIN customers ON j.customer=customers.id WHERE j.company=? ORDER BY j.scheduled,j.id''',(u['role'],u['id'],u['id'],u['role'],u['id'],u['id'],u['role'],u['id'],u['id'],u['company']))
+@app.post('/api/jobs')
+def create(v:Job,r:Request):
+ with db() as c:
+  u=user(r,c,True); checktech(c,u,v.tech)
+  if v.type not in ('Installation','Service','Maintenance','Warranty') or not c.execute('SELECT 1 FROM customers WHERE id=? AND company=?',(v.customer,u['company'])).fetchone(): fail(400,'Invalid job')
+  i=c.execute('INSERT INTO jobs(company,customer,tech,title,type,instructions,scheduled,status) VALUES(?,?,?,?,?,?,?,?)',(u['company'],v.customer,v.tech,v.title,v.type,v.instructions,v.scheduled,'Assigned' if v.tech else 'Unassigned')).lastrowid
+  c.execute('UPDATE jobs SET priority=?,scheduled_end=?,materials=?,access_notes=?,equipment_plan=? WHERE id=?',(v.priority,v.scheduled_end,v.materials,v.access_notes,v.equipment_plan,i))
+  labels=['Review work instructions','Document equipment','Verify operation and required safety checks','Review work with customer'] if v.type=='Installation' else ['Document reported issue','Record diagnosis and work','Verify operation','Review work with customer']
+  c.executemany('INSERT INTO tasks(job,label) VALUES(?,?)',[(i,x) for x in labels]); audit(c,u,i,'Created'); return {'id':i}
+@app.get('/api/jobs/{i}')
+def detail(i:int,r:Request):
+ with db() as c:
+  u=user(r,c); j=job(c,u,i); d=dict(j); own=u['role']=='office' or j['tech']==u['id'] or bool(c.execute('SELECT 1 FROM helpers WHERE job=? AND uid=?',(i,u['id'])).fetchone()); d['editable']=own
+  if own: d['customer_info']=dict(c.execute('SELECT * FROM customers WHERE id=?',(j['customer'],)).fetchone())
+  else:
+   for k in ('customer','instructions','notes','signature','signer','signed_at','materials','access_notes','equipment_plan'): d.pop(k,None)
+  d['tasks']=rows(c,'SELECT * FROM tasks WHERE job=?',(i,)); d['equipment']=rows(c,'SELECT * FROM equipment WHERE job=?',(i,)) if own else []; d['attachments']=rows(c,'SELECT id,name,mime,shared FROM attachments WHERE job=?'+('' if own else " AND mime LIKE 'image/%' AND shared=1"),(i,)); return d
+@app.post('/api/jobs/{i}/dispatch')
+def dispatch(i:int,v:Dispatch,r:Request):
+ with db() as c:
+  u=user(r,c,True); j=job(c,u,i); checktech(c,u,v.tech)
+  if j['status'] in ('Completed','Closed','Cancelled'): fail(409,'Job is finalized')
+  if j['tech']!=v.tech and j['tech'] is not None and c.execute('SELECT 1 FROM labor WHERE job=? AND uid=? AND departure IS NULL',(i,j['tech'])).fetchone(): fail(409,'Lead must clock out before reassignment')
+  if v.tech is not None: c.execute('DELETE FROM helpers WHERE job=? AND uid=?',(i,v.tech))
+  status=j['status'] if j['tech']==v.tech and v.tech else ('Assigned' if v.tech else 'Unassigned')
+  end=j['scheduled_end']
+  if j['scheduled']!=v.scheduled and end:
+   from datetime import datetime
+   try: end=(datetime.fromisoformat(v.scheduled)+(datetime.fromisoformat(end)-datetime.fromisoformat(j['scheduled']))).isoformat(timespec='minutes')
+   except ValueError: end=''
+  c.execute('UPDATE jobs SET tech=?,scheduled=?,scheduled_end=?,status=?,version=version+1 WHERE id=?',(v.tech,v.scheduled,end,status,i)); audit(c,u,i,'Dispatch updated')
+ return {'ok':True}
+@app.post('/api/jobs/{i}/work')
+def work(i:int,v:Work,r:Request):
+ with db() as c:
+  u=user(r,c); j=job(c,u,i,True)
+  if j['version']!=v.version: fail(409,'Job changed; reload')
+  transitions={'Assigned':['En route','On site','In progress','On hold'],'En route':['On site','On hold'],'On site':['In progress','On hold'],'In progress':['On hold','Completed'],'On hold':['In progress','En route'],'Completed':['Closed'],'Unassigned':[],'Closed':[],'Cancelled':[]}
+  allowed=transitions[j['status']]+[j['status']]
+  if u['role']=='office' and j['status'] not in ('Closed','Cancelled'): allowed+=['Cancelled']
+  if v.status not in allowed or (v.status=='Closed' and u['role']!='office'): fail(400,'Invalid status transition')
+  if j['status'] in ('Completed','Closed','Cancelled'):
+   if u['role']!='office' or v.status!='Closed' or j['status']!='Completed': fail(409,'Job is finalized')
+   c.execute("UPDATE jobs SET status='Closed',version=version+1 WHERE id=?",(i,)); audit(c,u,i,'Closed'); return {'ok':True}
+  tasks=rows(c,'SELECT id FROM tasks WHERE job=?',(i,)); ids={t['id'] for t in tasks}
+  if not set(v.done)<=ids: fail(400,'Invalid checklist')
+  if v.status in ('Completed','Cancelled') and c.execute('SELECT 1 FROM labor WHERE job=? AND departure IS NULL',(i,)).fetchone(): fail(409,'Clock out all crew members first')
+  if v.status=='Completed' and (set(v.done)!=ids or not j['signature']): fail(400,'Checklist and signature required')
+  for t in ids: c.execute('UPDATE tasks SET done=? WHERE id=?',(int(t in v.done),t))
+  c.execute('UPDATE jobs SET status=?,notes=?,version=version+1 WHERE id=?',(v.status,v.notes,i)); audit(c,u,i,'Work updated: '+v.status)
+ return {'ok':True}
+def mutable(j):
+ if j['status'] in ('Completed','Closed','Cancelled'): fail(409,'Job is finalized')
+@app.post('/api/jobs/{i}/equipment')
+def equipment(i:int,v:Equipment,r:Request):
+ with db() as c:
+  u=user(r,c); mutable(job(c,u,i,True)); c.execute('INSERT INTO equipment(job,manufacturer,model,serial) VALUES(?,?,?,?)',(i,v.manufacturer,v.model,v.serial)); audit(c,u,i,'Equipment added')
+ return {'ok':True}
+@app.post('/api/jobs/{i}/signature')
+def sign(i:int,v:Signature,r:Request):
+ try:
+  if not v.image.startswith('data:image/png;base64,'): raise ValueError()
+  raw=base64.b64decode(v.image.split(',',1)[1],validate=True)
+  if not raw.startswith(b'\x89PNG\r\n\x1a\n'): raise ValueError()
+ except Exception: fail(400,'Invalid signature image')
+ with db() as c:
+  u=user(r,c); mutable(job(c,u,i,True)); c.execute('UPDATE jobs SET signature=?,signer=?,signed_at=CURRENT_TIMESTAMP,version=version+1 WHERE id=?',(v.image,v.signer,i)); audit(c,u,i,'Customer acknowledgment signed')
+ return {'ok':True}
+@app.post('/api/jobs/{i}/attachments')
+async def upload(i:int,r:Request,file:UploadFile=File(...),share:bool=Form(False)):
+ with db() as c: u=user(r,c); mutable(job(c,u,i,True))
+ raw=await file.read(10*1024*1024+1)
+ if len(raw)>10*1024*1024: fail(413,'10 MB limit')
+ mime= 'image/png' if raw.startswith(b'\x89PNG\r\n\x1a\n') else 'image/jpeg' if raw.startswith(b'\xff\xd8\xff') else 'application/pdf' if raw.startswith(b'%PDF-') else None
+ if not mime: fail(400,'PNG, JPEG or PDF only')
+ name=Path(file.filename or 'attachment').name[:180]; path=secrets.token_hex(24)
+ with db() as c:
+  u=user(r,c); mutable(job(c,u,i,True)); (DATA/'files'/path).write_bytes(raw); c.execute('INSERT INTO attachments(job,name,path,mime,shared) VALUES(?,?,?,?,?)',(i,name,path,mime,int(share and mime.startswith('image/')))); audit(c,u,i,'Attachment added')
+ return {'ok':True}
+@app.get('/api/attachments/{i}')
+def attachment(i:int,r:Request):
+ with db() as c:
+  u=user(r,c); a=c.execute('SELECT * FROM attachments WHERE id=?',(i,)).fetchone()
+  if not a: fail(404,'Not found')
+  j=job(c,u,a['job']);
+  if not a['shared'] and u['role']!='office' and j['tech']!=u['id'] and not c.execute('SELECT 1 FROM helpers WHERE job=? AND uid=?',(j['id'],u['id'])).fetchone(): fail(403,'Restricted attachment')
+  return FileResponse(DATA/'files'/a['path'],media_type=a['mime'],filename=a['name'],headers={'X-Content-Type-Options':'nosniff','Cache-Control':'no-store'})
+@app.get('/api/activity')
+def activity(r:Request):
+ with db() as c:
+  u=user(r,c); return rows(c,'SELECT activity.job,action,created,users.name FROM activity JOIN users ON users.id=uid WHERE activity.company=? ORDER BY activity.id DESC LIMIT 50',(u['company'],))
+@app.middleware('http')
+async def headers(r,call_next):
+ response=await call_next(r); response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"; response.headers['Permissions-Policy']='camera=(), microphone=(), geolocation=()'; response.headers['X-Content-Type-Options']='nosniff'; response.headers['Referrer-Policy']='no-referrer'; response.headers['X-Frame-Options']='DENY'; response.headers['Cache-Control']='no-store';
+ if secure_cookie(r): response.headers['Strict-Transport-Security']='max-age=31536000'
+ return response
+@app.get('/health')
+def health():
+ with db() as c: c.execute('SELECT 1').fetchone()
+ return {'status':'ok'}
+import operations
+app.mount('/',StaticFiles(directory=ROOT/'web',html=True),name='web')

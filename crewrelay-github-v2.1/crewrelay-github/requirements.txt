@@ -1,0 +1,8 @@
+fastapi==0.128.2
+uvicorn>=0.30,<1
+python-multipart>=0.0.22,<1
+httpx>=0.27,<1
+stripe>=11,<15
+reportlab>=4,<5
+
+python-dotenv>=1,<2
