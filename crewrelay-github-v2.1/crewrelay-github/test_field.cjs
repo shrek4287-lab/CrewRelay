@@ -1,0 +1,16 @@
+const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
+const source=fs.readFileSync('web/field.js','utf8');
+const main={querySelectorAll:()=>[]},context={URL,main,me:{id:7},filter:'Open',esc:x=>x,prettyDate:x=>x,mapLinks:()=>({directions:'maps'})};
+vm.createContext(context);
+vm.runInContext(source,context);
+const sample=(id,status,tech,helper_ids='')=>({id,status,tech,helper_ids,title:'Fixture '+id,scheduled:'2026-12-18',address:'Example Road'});
+const jobs=[sample(1,'Assigned',7),sample(2,'Assigned',9,'17,7'),sample(3,'Assigned',8,'17'),sample(4,'Closed',7)];
+context.myJobs(jobs);
+assert.match(main.innerHTML,/Fixture 1/);assert.match(main.innerHTML,/Fixture 2/);assert.doesNotMatch(main.innerHTML,/Fixture [34]/);
+context.filter='History';context.myJobs(jobs);assert.match(main.innerHTML,/Fixture 4/);assert.doesNotMatch(main.innerHTML,/Fixture [123]/);
+const warning={hidden:true,querySelector:()=>({})};context.$=()=>warning;main.querySelectorAll=()=>[{}];
+assert.equal(context.deferUpdate({revision:9,editable:true,status:'On hold'}),true);
+assert.equal(warning.hidden,false);
+vm.runInContext("wasAssigned=true",context);
+assert.equal(context.deferUpdate({revision:10,editable:false}),false);
+console.log('Technician filters, draft protection and permission-loss handling passed.');

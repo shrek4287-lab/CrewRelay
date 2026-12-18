@@ -6,3 +6,5 @@ stripe>=11,<15
 reportlab>=4,<5
 
 python-dotenv>=1,<2
+
+websockets>=13,<17

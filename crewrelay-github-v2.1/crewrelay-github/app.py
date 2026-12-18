@@ -1,6 +1,6 @@
 import os, sqlite3, secrets, hashlib, hmac, time, json, base64, re
 from pathlib import Path
-from contextlib import contextmanager
+from contextlib import contextmanager, closing
 from fastapi import FastAPI, Request, HTTPException, UploadFile, File, Form
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -90,6 +90,8 @@ def audit(c,u,i,a): c.execute('INSERT INTO activity(company,job,uid,action) VALU
 def rows(c,q,args=()): return [dict(x) for x in c.execute(q,args)]
 class Login(BaseModel):
  email:str=Field(max_length=254); password:str=Field(min_length=1,max_length=128)
+class SignIn(Login):
+ technician:bool=False
 class Register(Login):
  name:str=Field(min_length=1,max_length=120); company:str=Field(min_length=1,max_length=120)
 class Team(Login):
@@ -128,14 +130,14 @@ def register(v:Register,r:Request):
   co=c.execute('INSERT INTO companies(name) VALUES(?)',(v.company,)).lastrowid; adduser(c,co,v.name,v.email,v.password,'office',True); billing_state.ensure(c,co)
  return {'ok':True}
 @app.post('/api/login')
-def login(v:Login,r:Request):
+def login(v:SignIn,r:Request):
  key=(r.client.host if r.client else 'unknown'); now=int(time.time()); email=v.email.strip().lower()
  with db() as c:
   a=c.execute('SELECT * FROM attempts WHERE key=?',(key,)).fetchone()
   if a and a['until']>now and a['count']>=20: fail(429,'Try again in 15 minutes')
   c.execute('INSERT INTO attempts VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET count=CASE WHEN until>? THEN count+1 ELSE 1 END,until=CASE WHEN until>? THEN until ELSE excluded.until END',(key,now+900,now,now))
   u=c.execute('SELECT * FROM users WHERE email=? AND disabled=0',(email,)).fetchone()
-  if not u or not verify(v.password,u['password']): return JSONResponse({'detail':'Invalid credentials'},401)
+  if not u or not verify(v.password,u['password']) or (v.technician and u['role']!='tech'): return JSONResponse({'detail':'Invalid credentials'},401)
   c.execute('DELETE FROM attempts WHERE key=?',(key,)); t=secrets.token_urlsafe(32); c.execute('DELETE FROM sessions WHERE expires<=?',(now,)); c.execute('INSERT INTO sessions VALUES(?,?,?)',(tokenhash(t),u['id'],now+43200))
   if r.headers.get('X-CrewRelay-Session')=='cookie':
    require_origin(r); response=JSONResponse({'ok':True}); response.set_cookie('crewrelay_session',t,max_age=43200,httponly=True,secure=secure_cookie(r),samesite='lax',path='/'); return response
@@ -221,7 +223,9 @@ def checktech(c,u,t):
 @app.get('/api/jobs')
 def jobs(r:Request):
  with db() as c:
-  u=user(r,c); return rows(c,'''SELECT j.id,j.title,j.type,j.tech,j.scheduled,j.status,j.priority,j.scheduled_end,(SELECT id FROM attachments WHERE job=j.id AND mime LIKE 'image/%' AND (shared=1 OR ?='office' OR j.tech=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.job=j.id AND h.uid=?)) ORDER BY id DESC LIMIT 1) photo_id,(SELECT GROUP_CONCAT(uid) FROM helpers WHERE job=j.id) helper_ids,CASE WHEN ? = 'office' OR j.tech=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.job=j.id AND h.uid=?) THEN customers.name ELSE NULL END customer_name,(SELECT COUNT(*) FROM attachments WHERE job=j.id AND mime LIKE 'image/%' AND (shared=1 OR ?='office' OR j.tech=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.job=j.id AND h.uid=?))) photo_count,users.name technician,COALESCE((SELECT ROUND(100.0*AVG(done)) FROM tasks WHERE job=j.id),0) progress FROM jobs j LEFT JOIN users ON j.tech=users.id LEFT JOIN customers ON j.customer=customers.id WHERE j.company=? ORDER BY j.scheduled,j.id''',(u['role'],u['id'],u['id'],u['role'],u['id'],u['id'],u['role'],u['id'],u['id'],u['company']))
+  u=user(r,c); return rows(c,'''SELECT j.id,j.title,j.type,j.tech,j.scheduled,j.status,j.priority,j.scheduled_end,(SELECT id FROM attachments WHERE job=j.id AND mime LIKE 'image/%' AND (shared=1 OR ?='office' OR j.tech=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.job=j.id AND h.uid=?)) ORDER BY id DESC LIMIT 1) photo_id,(SELECT GROUP_CONCAT(uid) FROM helpers WHERE job=j.id) helper_ids,CASE WHEN ? = 'office' OR j.tech=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.job=j.id AND h.uid=?) THEN customers.name ELSE NULL END customer_name,
+ CASE WHEN ?='office' OR j.tech=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.job=j.id AND h.uid=?) THEN customers.address END address,
+ (SELECT COUNT(*) FROM attachments WHERE job=j.id AND mime LIKE 'image/%' AND (shared=1 OR ?='office' OR j.tech=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.job=j.id AND h.uid=?))) photo_count,users.name technician,COALESCE((SELECT ROUND(100.0*AVG(done)) FROM tasks WHERE job=j.id),0) progress FROM jobs j LEFT JOIN users ON j.tech=users.id LEFT JOIN customers ON j.customer=customers.id WHERE j.company=? ORDER BY j.scheduled,j.id''',(u['role'],u['id'],u['id'],u['role'],u['id'],u['id'],u['role'],u['id'],u['id'],u['role'],u['id'],u['id'],u['company']))
 @app.post('/api/jobs')
 def create(v:Job,r:Request):
  with db() as c:
@@ -235,6 +239,7 @@ def create(v:Job,r:Request):
 def detail(i:int,r:Request):
  with db() as c:
   u=user(r,c); j=job(c,u,i); d=dict(j); own=u['role']=='office' or j['tech']==u['id'] or bool(c.execute('SELECT 1 FROM helpers WHERE job=? AND uid=?',(i,u['id'])).fetchone()); d['editable']=own
+  d['revision']=c.execute('SELECT COALESCE(MAX(id),0) FROM activity WHERE company=? AND job=?',(u['company'],i)).fetchone()[0]
   if own: d['customer_info']=dict(c.execute('SELECT * FROM customers WHERE id=?',(j['customer'],)).fetchone())
   else:
    for k in ('customer','instructions','notes','signature','signer','signed_at','materials','access_notes','equipment_plan'): d.pop(k,None)
@@ -322,5 +327,47 @@ async def headers(r,call_next):
 def health():
  with db() as c: c.execute('SELECT 1').fetchone()
  return {'status':'ok'}
+# Only send a revision number. The browser retrieves fresh data via the
+# existing permission-checked endpoints, including after crew reassignment.
+import asyncio
+from fastapi import WebSocket, WebSocketDisconnect
+
+def revision(session_hash):
+ with closing(sqlite3.connect(DATA/'crewrelay.db',timeout=3)) as c:
+  row=c.execute('''SELECT u.id, COALESCE((SELECT MAX(a.id) FROM activity a WHERE a.company=u.company),0)
+    FROM sessions s JOIN users u ON s.uid=u.id
+    WHERE s.token=? AND s.expires>? AND u.disabled=0''',(session_hash,int(time.time()))).fetchone()
+ return {'uid':row[0],'revision':row[1]} if row else None
+
+@app.get('/api/revision')
+def revision_http(r:Request):
+ value=revision(tokenhash(request_token(r)))
+ if not value: fail(401,'Sign in required')
+ return value
+
+@app.websocket('/api/live')
+async def live(ws:WebSocket):
+ if ws.headers.get('origin')!=public_url():
+  await ws.close(code=1008);return
+ digest=tokenhash(ws.cookies.get('crewrelay_session',''))
+ value=await asyncio.to_thread(revision,digest)
+ if not value:
+  await ws.close(code=1008);return
+ await ws.accept()
+ last=None; ticks=0
+ try:
+  while value:
+   if value!=last or ticks>=15:
+    await ws.send_json(value); last=value; ticks=0
+   try:
+    # Read-only stream. No client writes are accepted on this channel.
+    await asyncio.wait_for(ws.receive(),timeout=1)
+    break
+   except asyncio.TimeoutError:
+    ticks+=1; value=await asyncio.to_thread(revision,digest)
+  if not value: await ws.close(code=4401)
+ except (WebSocketDisconnect,OSError):
+  pass
+
 import operations
 app.mount('/',StaticFiles(directory=ROOT/'web',html=True),name='web')

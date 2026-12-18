@@ -10,7 +10,7 @@ board=async function(){
    if(!card.isConnected)continue;
    let id=Number(card.querySelector('[data-job]')?.dataset.job), j=all.find(x=>x.id===id);
    if(!j)continue;
-   if(j.photo_id){
+   if(j.photo_id&&!card.querySelector('.board-photo')){
     let el=document.createElement('img');el.className='board-photo';el.alt='Latest job photograph';card.prepend(el);
     fetch('/api/attachments/'+j.photo_id,{credentials:'same-origin'}).then(async r=>{
      if(!r.ok||!el.isConnected)return;let url=URL.createObjectURL(await r.blob());el.onload=el.onerror=()=>URL.revokeObjectURL(url);el.src=url;
