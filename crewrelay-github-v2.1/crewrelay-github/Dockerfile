@@ -2,7 +2,7 @@ FROM python:3.12-slim
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && useradd -m appuser && mkdir /data && chown appuser /data
-COPY app.py launch.py operations.py billing_state.py deployment.py security.py ./
+COPY app.py launch.py operations.py billing_state.py deployment.py security.py email_delivery.py ./
 COPY web web
 USER appuser
 ENV DATA_DIR=/data PORT=8000

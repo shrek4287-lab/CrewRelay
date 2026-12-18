@@ -44,6 +44,11 @@ with db() as c:
   c.execute("UPDATE users SET is_owner=1 WHERE id IN (SELECT MIN(id) FROM users WHERE role='office' GROUP BY company)")
  if 'disabled' not in cols: c.execute('ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0')
  if 'shared' not in {r['name'] for r in c.execute('PRAGMA table_info(attachments)')}: c.execute('ALTER TABLE attachments ADD COLUMN shared INTEGER NOT NULL DEFAULT 0')
+ # Additive migration: preserve all existing files and billing records.
+ if 'created_at' not in {r['name'] for r in c.execute('PRAGMA table_info(attachments)')}:
+  c.execute("ALTER TABLE attachments ADD COLUMN created_at TEXT NOT NULL DEFAULT ''")
+ c.execute('CREATE TABLE IF NOT EXISTS account_links(token TEXT PRIMARY KEY,uid INTEGER,kind TEXT,expires INTEGER)')
+ c.execute('CREATE INDEX IF NOT EXISTS jobs_company_customer ON jobs(company,customer,id)')
  c.execute('CREATE INDEX IF NOT EXISTS jobs_company_schedule ON jobs(company,scheduled)')
  c.execute('CREATE INDEX IF NOT EXISTS attachments_job ON attachments(job)')
  c.execute('CREATE INDEX IF NOT EXISTS tasks_job ON tasks(job)')
@@ -153,6 +158,7 @@ def change_password(v:PasswordChange,r:Request):
   if not verify(v.current,u['password']): fail(400,'Incorrect current password')
   c.execute('UPDATE users SET password=? WHERE id=?',(password(v.new),u['id']))
   c.execute('DELETE FROM sessions WHERE uid=?',(u['id'],))
+  c.execute("DELETE FROM account_links WHERE uid=? AND kind='reset'",(u['id'],))
  return {'ok':True}
 @app.get('/api/team')
 def team(r:Request):
@@ -169,7 +175,7 @@ def revoke_team(i:int,r:Request):
   if not target: fail(404,'Team member not found')
   if target['is_owner']: fail(409,'Cannot revoke the company owner')
   if c.execute('SELECT 1 FROM labor WHERE uid=? AND departure IS NULL',(i,)).fetchone(): fail(409,'Clock out this team member first')
-  c.execute('UPDATE users SET disabled=1 WHERE id=?',(i,)); c.execute('DELETE FROM sessions WHERE uid=?',(i,))
+  c.execute('UPDATE users SET disabled=1 WHERE id=?',(i,)); c.execute('DELETE FROM sessions WHERE uid=?',(i,)); c.execute('DELETE FROM account_links WHERE uid=?',(i,))
   return {'ok':True}
 @app.get('/api/customers')
 def customers(r:Request):
@@ -179,6 +185,37 @@ def customers(r:Request):
 def customer(v:Customer,r:Request):
  with db() as c:
   u=user(r,c,True); return {'id':c.execute('INSERT INTO customers(company,name,phone,email,address) VALUES(?,?,?,?,?)',(u['company'],v.name,v.phone,v.email,v.address)).lastrowid}
+@app.get('/api/customers/{i}/files')
+def customer_files(i:int,r:Request,before_id:int=0):
+ # Office sees the whole customer archive. Assigned technicians retain their
+ # existing job/photo permissions; they cannot discover other customers' files.
+ with db() as c:
+  u=user(r,c); co=u['company']; uid=u['id']; office=u['role']=='office'
+  customer=c.execute('SELECT * FROM customers WHERE id=? AND company=?',(i,co)).fetchone()
+  if not customer: fail(404,'Customer not found')
+  assigned="(j.tech=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.job=j.id AND h.uid=?))"
+  if not office and not c.execute('SELECT 1 FROM jobs j WHERE company=? AND customer=? AND '+assigned,(co,i,uid,uid)).fetchone():
+   fail(404,'Customer not found')
+  sql='SELECT j.id,j.title,j.type,j.status,j.scheduled FROM jobs j WHERE j.company=? AND j.customer=?'
+  args=[co,i]
+  if not office:
+   sql+=' AND ('+assigned+" OR EXISTS(SELECT 1 FROM attachments a WHERE a.job=j.id AND a.shared=1 AND a.mime LIKE 'image/%'))"
+   args.extend([uid,uid])
+  if before_id>0: sql+=' AND j.id<?'; args.append(before_id)
+  jobs=rows(c,sql+' ORDER BY j.id DESC LIMIT 21',args)
+  more=len(jobs)>20; jobs=jobs[:20]
+  for j in jobs:
+   own=office or bool(c.execute('SELECT 1 FROM jobs j WHERE j.id=? AND '+assigned,(j['id'],uid,uid)).fetchone())
+   j['files']=rows(c,'SELECT id,name,mime,shared,created_at FROM attachments WHERE job=?'+('' if own else " AND shared=1 AND mime LIKE 'image/%'")+' ORDER BY id DESC',(j['id'],))
+   j['photo_count']=sum(a['mime'].startswith('image/') for a in j['files'])
+  return {'customer':dict(customer),'jobs':jobs,'next_before_id':jobs[-1]['id'] if more else None}
+
+@app.get('/api/maps/config')
+def maps_config(r:Request):
+ with db() as c: user(r,c)
+ # Browser-visible key, restricted to Maps Embed API and approved HTTP referrers.
+ return {'embed_key':os.getenv('MAPS_EMBED_API_KEY','').strip()}
+
 def checktech(c,u,t):
  if t is not None and not c.execute("SELECT 1 FROM users WHERE id=? AND company=? AND role='tech' AND disabled=0",(t,u['company'])).fetchone(): fail(400,'Invalid technician')
 @app.get('/api/jobs')
@@ -201,7 +238,7 @@ def detail(i:int,r:Request):
   if own: d['customer_info']=dict(c.execute('SELECT * FROM customers WHERE id=?',(j['customer'],)).fetchone())
   else:
    for k in ('customer','instructions','notes','signature','signer','signed_at','materials','access_notes','equipment_plan'): d.pop(k,None)
-  d['tasks']=rows(c,'SELECT * FROM tasks WHERE job=?',(i,)); d['equipment']=rows(c,'SELECT * FROM equipment WHERE job=?',(i,)) if own else []; d['attachments']=rows(c,'SELECT id,name,mime,shared FROM attachments WHERE job=?'+('' if own else " AND mime LIKE 'image/%' AND shared=1"),(i,)); return d
+  d['tasks']=rows(c,'SELECT * FROM tasks WHERE job=?',(i,)); d['equipment']=rows(c,'SELECT * FROM equipment WHERE job=?',(i,)) if own else []; d['attachments']=rows(c,'SELECT id,name,mime,shared,created_at FROM attachments WHERE job=?'+('' if own else " AND mime LIKE 'image/%' AND shared=1"),(i,)); return d
 @app.post('/api/jobs/{i}/dispatch')
 def dispatch(i:int,v:Dispatch,r:Request):
  with db() as c:
@@ -262,23 +299,23 @@ async def upload(i:int,r:Request,file:UploadFile=File(...),share:bool=Form(False
  if not mime: fail(400,'PNG, JPEG or PDF only')
  name=Path(file.filename or 'attachment').name[:180]; path=secrets.token_hex(24)
  with db() as c:
-  u=user(r,c); mutable(job(c,u,i,True)); (DATA/'files'/path).write_bytes(raw); c.execute('INSERT INTO attachments(job,name,path,mime,shared) VALUES(?,?,?,?,?)',(i,name,path,mime,int(share and mime.startswith('image/')))); audit(c,u,i,'Attachment added')
+  u=user(r,c); mutable(job(c,u,i,True)); (DATA/'files'/path).write_bytes(raw); c.execute('INSERT INTO attachments(job,name,path,mime,shared,created_at) VALUES(?,?,?,?,?,CURRENT_TIMESTAMP)',(i,name,path,mime,int(share and mime.startswith('image/')))); audit(c,u,i,'Attachment added')
  return {'ok':True}
 @app.get('/api/attachments/{i}')
-def attachment(i:int,r:Request):
+def attachment(i:int,r:Request,preview:bool=False):
  with db() as c:
   u=user(r,c); a=c.execute('SELECT * FROM attachments WHERE id=?',(i,)).fetchone()
   if not a: fail(404,'Not found')
   j=job(c,u,a['job']);
   if not a['shared'] and u['role']!='office' and j['tech']!=u['id'] and not c.execute('SELECT 1 FROM helpers WHERE job=? AND uid=?',(j['id'],u['id'])).fetchone(): fail(403,'Restricted attachment')
-  return FileResponse(DATA/'files'/a['path'],media_type=a['mime'],filename=a['name'],headers={'X-Content-Type-Options':'nosniff','Cache-Control':'no-store'})
+  return FileResponse(DATA/'files'/a['path'],media_type=a['mime'],filename=a['name'],content_disposition_type='inline' if preview and a['mime'].startswith('image/') else 'attachment',headers={'X-Content-Type-Options':'nosniff','Cache-Control':'no-store'})
 @app.get('/api/activity')
 def activity(r:Request):
  with db() as c:
   u=user(r,c); return rows(c,'SELECT activity.job,action,created,users.name FROM activity JOIN users ON users.id=uid WHERE activity.company=? ORDER BY activity.id DESC LIMIT 50',(u['company'],))
 @app.middleware('http')
 async def headers(r,call_next):
- response=await call_next(r); response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"; response.headers['Permissions-Policy']='camera=(), microphone=(), geolocation=()'; response.headers['X-Content-Type-Options']='nosniff'; response.headers['Referrer-Policy']='no-referrer'; response.headers['X-Frame-Options']='DENY'; response.headers['Cache-Control']='no-store';
+ response=await call_next(r); response.headers['Content-Security-Policy']="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; frame-src https://www.google.com; frame-ancestors 'none'; base-uri 'none'"; response.headers['Permissions-Policy']='camera=(), microphone=(), geolocation=()'; response.headers['X-Content-Type-Options']='nosniff'; response.headers['Referrer-Policy']='no-referrer'; response.headers['X-Frame-Options']='DENY'; response.headers['Cache-Control']='no-store';
  if secure_cookie(r): response.headers['Strict-Transport-Security']='max-age=31536000'
  return response
 @app.get('/health')

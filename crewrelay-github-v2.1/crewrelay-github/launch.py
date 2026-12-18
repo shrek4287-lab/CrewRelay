@@ -1,13 +1,13 @@
 """CrewRelay SaaS entrypoint. Start with uvicorn launch:app."""
-import os, time, secrets, smtplib, logging, json
-from email.message import EmailMessage
-from fastapi import Request, HTTPException
+import os, time, secrets, logging, json, re
+from fastapi import Request, HTTPException, BackgroundTasks
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
-from app import app, db, user, owner, tokenhash, password, fail, rows
+from app import app, db, user, owner, tokenhash, password, fail, rows, require_origin
 from deployment import public_url as configured_url
 from urllib.parse import urlsplit
 import billing_state as billing
+from email_delivery import email_ready, send
 from starlette.routing import Mount
 
 log=logging.getLogger('crewrelay')
@@ -155,45 +155,91 @@ async def webhook(r:Request):
                 if event_id: c.execute('INSERT OR IGNORE INTO stripe_events VALUES(?,?)',(event_id,int(time.time())))
     return {'ok':True}
 
-# Account service: existing passwords work without email configuration.
+# Account recovery: single-use, hashed tokens; no raw tokens in the database or logs.
 with db() as c:
     c.execute('CREATE TABLE IF NOT EXISTS account_links(token TEXT PRIMARY KEY,uid INTEGER,kind TEXT,expires INTEGER)')
+    c.execute('CREATE INDEX IF NOT EXISTS account_links_user_kind ON account_links(uid,kind)')
     c.execute('CREATE TABLE IF NOT EXISTS verified(uid INTEGER PRIMARY KEY)')
     c.execute('CREATE TABLE IF NOT EXISTS stripe_events(id TEXT PRIMARY KEY,created INTEGER NOT NULL)')
 class Email(BaseModel):
     email:str=Field(max_length=254)
 class Redeem(BaseModel):
-    token:str=Field(max_length=128); new:str=Field(default='',max_length=128)
+    token:str=Field(min_length=1,max_length=128)
+    new:str=Field(default='',max_length=128)
 
-def send(email,subject,body):
-    m=EmailMessage(); m['From']=os.environ['SMTP_FROM']; m['To']=email; m['Subject']=subject; m.set_content(body)
-    with smtplib.SMTP(os.environ['SMTP_HOST'],int(os.getenv('SMTP_PORT','587')),timeout=15) as s:
-        s.starttls(); s.login(os.environ['SMTP_USER'],os.environ['SMTP_PASSWORD']); s.send_message(m)
+
+def account_origin(r):
+    # Direct API clients may omit Origin; browser requests must use our canonical site.
+    if r.headers.get('origin') or r.headers.get('X-CrewRelay-Session')=='cookie':
+        require_origin(r)
+
+
+def allow_attempt(c,key,limit,window,now):
+    a=c.execute('SELECT count,until FROM attempts WHERE key=?',(key,)).fetchone()
+    if a and a['until']>now and a['count']>=limit:
+        return False
+    c.execute('INSERT INTO attempts VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET count=CASE WHEN until>? THEN count+1 ELSE 1 END,until=CASE WHEN until>? THEN until ELSE excluded.until END',(key,now+window,now,now))
+    return True
+
+
+def deliver_link(email,kind,t,url):
+    purpose='Reset your CrewRelay password' if kind=='reset' else 'Verify your CrewRelay email'
+    body=purpose+'\n\n'+url+'/app.html#'+kind+'='+t+'\n\nThis link expires in 30 minutes and can be used once. If you did not request it, you can ignore this email.'
+    try:
+        send(email,purpose,body)
+    except Exception as exc:
+        # Never log recipient, body, token, provider response or secret.
+        log.warning('Account email delivery failed (%s)',type(exc).__name__)
+        # A subsequent request can retry after the short rate limit.
+        with db() as c:
+            c.execute('DELETE FROM account_links WHERE token=?',(tokenhash(t),))
+
 
 @app.post('/api/account-link/{kind}')
-def link(kind:str,v:Email):
+def link(kind:str,v:Email,r:Request,background:BackgroundTasks):
     if kind not in ('reset','verify'): fail(404,'Unknown action')
-    if not all(os.getenv(k) for k in ('SMTP_HOST','SMTP_USER','SMTP_PASSWORD','SMTP_FROM')): fail(503,'Email delivery is not configured. Contact your company administrator.')
+    account_origin(r)
+    if not email_ready(): fail(503,'Email recovery is not configured. Contact your company administrator.')
+    email=v.email.strip().lower()
+    if not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+',email):
+        fail(400,'Enter a valid email address')
+    url=public_url(); now=int(time.time())
+    ip=r.client.host if r.client else 'unknown'
     with db() as c:
-        u=c.execute('SELECT * FROM users WHERE email=? AND disabled=0',(v.email.strip().lower(),)).fetchone()
+        c.execute("DELETE FROM attempts WHERE until<=? AND key LIKE 'account-%'",(now,))
+        c.execute('DELETE FROM account_links WHERE expires<=?',(now,))
+        if not allow_attempt(c,'account-send-ip:'+kind+':'+ip,12,900,now):
+            return {'ok':True}
+        if not allow_attempt(c,'account-send-email:'+kind+':'+tokenhash(email),1,120,now):
+            return {'ok':True}
+        if not allow_attempt(c,'account-hour-email:'+kind+':'+tokenhash(email),5,3600,now):
+            return {'ok':True}
+        u=c.execute('SELECT id,email FROM users WHERE email=? AND disabled=0',(email,)).fetchone()
         if u:
-            now=int(time.time())
-            if c.execute('SELECT 1 FROM account_links WHERE uid=? AND kind=? AND expires>?',(u['id'],kind,now+3300)).fetchone(): return {'ok':True}
-            t=secrets.token_urlsafe(32); c.execute('DELETE FROM account_links WHERE uid=? AND kind=?',(u['id'],kind)); c.execute('INSERT INTO account_links VALUES(?,?,?,?)',(tokenhash(t),u['id'],kind,now+3600))
-            try: send(u['email'],'CrewRelay account '+kind,public_url()+'/app.html#'+kind+'='+t)
-            except Exception: log.exception('Email delivery failed'); fail(503,'Email delivery unavailable.')
+            t=secrets.token_urlsafe(32)
+            c.execute('DELETE FROM account_links WHERE uid=? AND kind=?',(u['id'],kind))
+            c.execute('INSERT INTO account_links VALUES(?,?,?,?)',(tokenhash(t),u['id'],kind,now+1800))
+            background.add_task(deliver_link,u['email'],kind,t,url)
+    # Always identical for matched, unknown, disabled, and throttled accounts.
     return {'ok':True}
+
+
 @app.post('/api/redeem/{kind}')
-def redeem(kind:str,v:Redeem):
+def redeem(kind:str,v:Redeem,r:Request):
+    if kind not in ('reset','verify'): fail(404,'Unknown action')
+    account_origin(r)
+    if kind=='reset' and len(v.new)<12: fail(400,'Use at least 12 characters')
+    now=int(time.time())
     with db() as c:
-        a=c.execute('SELECT * FROM account_links WHERE token=? AND kind=? AND expires>?',(tokenhash(v.token),kind,int(time.time()))).fetchone()
-        if not a: fail(400,'Invalid or expired link')
+        a=c.execute('SELECT a.* FROM account_links a JOIN users u ON u.id=a.uid WHERE a.token=? AND a.kind=? AND a.expires>? AND u.disabled=0',(tokenhash(v.token),kind,now)).fetchone()
+        if not a: fail(400,'Invalid or expired link. Request a new link.')
         if kind=='reset':
-            if len(v.new)<12: fail(400,'Use at least 12 characters')
-            c.execute('UPDATE users SET password=? WHERE id=?',(password(v.new),a['uid'])); c.execute('DELETE FROM sessions WHERE uid=?',(a['uid'],))
-        elif kind=='verify': c.execute('INSERT INTO verified VALUES(?) ON CONFLICT(uid) DO NOTHING',(a['uid'],))
-        else: fail(400,'Invalid action')
-        c.execute('DELETE FROM account_links WHERE token=?',(tokenhash(v.token),))
+            c.execute('UPDATE users SET password=? WHERE id=?',(password(v.new),a['uid']))
+            c.execute('DELETE FROM sessions WHERE uid=?',(a['uid'],))
+            c.execute("DELETE FROM account_links WHERE uid=? AND kind='reset'",(a['uid'],))
+        else:
+            c.execute('INSERT INTO verified VALUES(?) ON CONFLICT(uid) DO NOTHING',(a['uid'],))
+            c.execute('DELETE FROM account_links WHERE token=?',(tokenhash(v.token),))
     return {'ok':True}
 
 @app.get('/api/export')
@@ -204,13 +250,13 @@ def export(r:Request):
             result[table]=rows(c,f'SELECT * FROM {table} WHERE company=?',(co,))
         for table in ('tasks','equipment','helpers','field_records','labor','parts','asset_history'):
             result[table]=rows(c,f'SELECT * FROM {table} WHERE job IN (SELECT id FROM jobs WHERE company=?)',(co,))
-        result['attachments']=rows(c,'SELECT id,job,name,mime FROM attachments WHERE job IN (SELECT id FROM jobs WHERE company=?)',(co,))
+        result['attachments']=rows(c,'SELECT id,job,name,mime,shared,created_at FROM attachments WHERE job IN (SELECT id FROM jobs WHERE company=?)',(co,))
         result['team']=rows(c,'SELECT id,name,email,role,is_owner,disabled FROM users WHERE company=?',(co,))
     return Response(json.dumps(result,ensure_ascii=False,indent=2),media_type='application/json',headers={'Content-Disposition':'attachment; filename=crewrelay-export.json'})
 
 @app.get('/api/public-config')
 def config():
     return {'billing_mode':billing.mode(),'registration':os.getenv('ALLOW_REGISTRATION','0' if billing.mode()=='live' else '1')=='1',
-      'support_email':os.getenv('SUPPORT_EMAIL','')}
+      'support_email':os.getenv('SUPPORT_EMAIL',''), 'email_recovery':email_ready()}
 
 app.router.routes[:]=[r for r in app.router.routes if not isinstance(r,Mount)]+[r for r in app.router.routes if isinstance(r,Mount)]
