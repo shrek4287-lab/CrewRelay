@@ -6,8 +6,15 @@
  try{
   const res=await fetch('/api/public-checklists');if(!res.ok)return;
   const list=await res.json();
-  for(const [key,spec] of Object.entries(list))picker.add(new Option(spec.name,key));
-  picker.value='furnace';picker.hidden=false;
+  for(const label of ['maintenance','installation','service','warranty','general']){
+   const group=document.createElement('optgroup');group.label=label[0].toUpperCase()+label.slice(1);
+   for(const [key,spec] of Object.entries(list).sort((a,b)=>a[1].name.localeCompare(b[1].name))){
+    const category=['maintenance','installation','service','warranty'].find(x=>spec.name.toLowerCase().endsWith(' '+x))||'general';
+    if(category===label)group.append(new Option(spec.name,key));
+   }
+   picker.append(group);
+  }
+  picker.value='furnace_maintenance';picker.hidden=false;
   function draw(){
    const current=list[picker.value];body.textContent='';
    let phase='';

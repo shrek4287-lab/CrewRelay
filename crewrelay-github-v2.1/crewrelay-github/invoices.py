@@ -47,7 +47,7 @@ def source(c,u,i):
       JOIN customers k ON k.id=j.customer AND k.company=j.company
       WHERE j.id=? AND j.company=?""",(i,u['company'])).fetchone()
     if not row:fail(404,'Job not found')
-    if row['status'] not in ('Completed','Closed'):fail(409,'Complete the job before invoicing')
+    if row['status']!='Closed' and not (row['status']=='Completed' and c.execute('SELECT 1 FROM invoices WHERE job=?',(i,)).fetchone()):fail(409,'Office approval is required before invoicing')
     return dict(row)
 
 def lookup(c,u,i,version=None):
@@ -79,7 +79,7 @@ def invoice_list(r:Request):
          v.total,COALESCE(v.status,'Not invoiced') status,v.sent_at,v.recipient,v.paid_at
          FROM jobs j JOIN customers k ON k.id=j.customer AND k.company=j.company
          LEFT JOIN invoices v ON v.job=j.id AND v.company=j.company
-         WHERE j.company=? AND j.status IN ('Completed','Closed') ORDER BY j.id DESC""",(u['company'],))
+         WHERE j.company=? AND (j.status='Closed' OR (j.status='Completed' AND v.serial IS NOT NULL)) ORDER BY j.id DESC""",(u['company'],))
 
 @app.get('/api/invoices/{i}')
 def invoice_view(i:int,r:Request):

@@ -6,7 +6,8 @@ async function invoiceList(customer=0){
   const seq=++invoiceSeq;view='Invoices';
   const all=await api('/invoices');if(seq!==invoiceSeq||view!=='Invoices')return;
   const jobs=all.filter(x=>!customer||x.customer===customer);
-  main.innerHTML=`<h1>Customer invoices</h1><p>Completed and closed jobs · CAD</p>
+  const total=state=>invoiceCAD(jobs.filter(x=>x.status===state).reduce((n,x)=>n+Number(x.total||0),0));
+  main.innerHTML=`<h1>Customer invoices</h1><section class="row"><b>Sent and unpaid · ${total('Sent')}</b><b>Marked paid · ${total('Paid')}</b><b>Drafts · ${total('Draft')}</b></section><p>Office-approved jobs and existing invoices · CAD</p>
     ${customer?'<button id="all-invoices" class="secondary">All customers</button>':''}
     <section><div class="inv-pair"><label>Find a job or customer<input type="search" id="inv-search"></label>
     <label>Status<select id="inv-filter"><option>All</option><option>Not invoiced</option><option>Draft</option><option>Sent</option><option>Paid</option></select></label></div>

@@ -33,7 +33,7 @@ with db() as c:
  CREATE TABLE IF NOT EXISTS activity(id INTEGER PRIMARY KEY,company INTEGER,job INTEGER,uid INTEGER,action TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP);
  CREATE TABLE IF NOT EXISTS attempts(key TEXT PRIMARY KEY,count INTEGER,until INTEGER);''')
 with db() as c:
- for name,default in [('checklist_name',''),('reading_fields','[]'),('reading_sections','[]'),('reading_values','{}'),('plate_id',''),('priority','Normal'),('scheduled_end',''),('materials',''),('access_notes',''),('equipment_plan','')]:
+ for name,default in [('checklist_name',''),('reading_fields','[]'),('reading_sections','[]'),('reading_values','{}'),('exceptions','{}'),('correction',''),('plate_id',''),('priority','Normal'),('scheduled_end',''),('materials',''),('access_notes',''),('equipment_plan','')]:
   if name not in {r['name'] for r in c.execute('PRAGMA table_info(jobs)')}:
    c.execute(f"ALTER TABLE jobs ADD COLUMN {name} TEXT NOT NULL DEFAULT '{default}'")
  if 'phase' not in {r['name'] for r in c.execute('PRAGMA table_info(tasks)')}:
@@ -59,7 +59,11 @@ with db() as c:
  c.execute('CREATE INDEX IF NOT EXISTS jobs_company_schedule ON jobs(company,scheduled)')
  c.execute('CREATE INDEX IF NOT EXISTS attachments_job ON attachments(job)')
  c.execute('CREATE INDEX IF NOT EXISTS tasks_job ON tasks(job)')
+ c.execute('CREATE INDEX IF NOT EXISTS activity_job ON activity(job,id)')
  c.execute('CREATE INDEX IF NOT EXISTS activity_company ON activity(company,id)')
+ c.execute("CREATE TABLE IF NOT EXISTS job_reviews(job INTEGER,uid INTEGER,decision TEXT,reason TEXT,version INTEGER,signed_copy TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP)")
+ c.execute("CREATE TABLE IF NOT EXISTS device_keys(uid INTEGER PRIMARY KEY, secret TEXT NOT NULL)")
+ c.execute("CREATE TABLE IF NOT EXISTS sync_receipts(uid INTEGER,job INTEGER,kind TEXT,token TEXT,response TEXT,PRIMARY KEY(uid,job,kind,token))")
  billing_state.init(c)
 def fail(code,msg): raise HTTPException(code,msg)
 def password(p,s=None):
@@ -115,6 +119,41 @@ class Job(BaseModel):
  equipment_plan:str=Field(default='',max_length=5000)
 class Dispatch(BaseModel):
  tech:int|None=None; scheduled:str=''
+ scheduled_end:str|None=None
+ version:int|None=None
+
+def check_slot(c,u,tech,start,finish,skip=0):
+ from datetime import datetime,timedelta
+ def interval(a,b):
+  left=datetime.fromisoformat(a)
+  right=datetime.fromisoformat(b) if b else left+timedelta(hours=1)
+  if left.tzinfo or right.tzinfo or right<=left:raise ValueError()
+  return left,right
+ if not start and not finish:return
+ try:left,right=interval(start,finish)
+ except (ValueError,OverflowError):fail(400,'Choose a start and a later finish in local time')
+ if not tech:return
+ for x in c.execute("SELECT id,scheduled,scheduled_end FROM jobs WHERE company=? AND tech=? AND id<>? AND scheduled<>'' AND status NOT IN ('Cancelled','Closed','Completed')",(u['company'],tech,skip)):
+  try:a,b=interval(x['scheduled'],x['scheduled_end'])
+  except (ValueError,OverflowError):continue
+  if left<b and right>a:fail(409,f"Overlaps job #{x['id']} ({a:%b %d %H:%M} to {b:%b %d %H:%M}). Choose another time or technician.")
+
+def receipt(c,u,i,kind,key,result=None):
+ if not key:return
+ args=(u['id'],i,kind,key)
+ if result is not None:
+  c.execute('INSERT INTO sync_receipts VALUES(?,?,?,?,?)',(*args,json.dumps(result)))
+ else:
+  row=c.execute('SELECT response FROM sync_receipts WHERE uid=? AND job=? AND kind=? AND token=?',args).fetchone()
+  if row:return json.loads(row[0])
+
+@app.get('/api/device-key')
+def device_key(r:Request):
+ with db() as c:
+  u=user(r,c)
+  c.execute('INSERT OR IGNORE INTO device_keys VALUES(?,?)',(u['id'],secrets.token_hex(32)))
+  return dict(uid=u['id'],company=u['company'],key=c.execute('SELECT secret FROM device_keys WHERE uid=?',(u['id'],)).fetchone()[0])
+
 def reading_sections(j):
  groups=json.loads(j['reading_sections'])
  return groups or [dict(title=f,fields=[f]) for f in json.loads(j['reading_fields'])]
@@ -143,6 +182,10 @@ def save_readings(c,u,j,values):
     c.execute('UPDATE jobs SET plate_id=? WHERE id=?',(str(key),j['id']))
 
 class Work(BaseModel):
+ actor:int|None=None
+ sync_id:str=Field(default='',max_length=80)
+ exceptions:dict[str,str]|None=None
+ review:str=Field(default='',max_length=500)
  readings:dict[str,str]=Field(default_factory=dict)
  status:str; notes:str=Field(max_length=20000); done:list[int]; version:int
 class Equipment(BaseModel):
@@ -263,9 +306,13 @@ def jobs(r:Request):
  CASE WHEN ?='office' OR j.tech=? THEN customers.address END address,
  CASE WHEN ?='office' OR j.tech=? THEN (SELECT COUNT(*) FROM attachments WHERE job=j.id AND office_note IS NOT NULL) ELSE 0 END office_photos,
  (SELECT COUNT(*) FROM attachments WHERE job=j.id AND mime LIKE 'image/%' AND (shared=1 OR ?='office' OR j.tech=?)) photo_count,users.name technician,COALESCE((SELECT ROUND(100.0*AVG(done)) FROM tasks WHERE job=j.id),0) progress FROM jobs j LEFT JOIN users ON j.tech=users.id LEFT JOIN customers ON j.customer=customers.id WHERE j.company=? ORDER BY j.scheduled,j.id''',(u['role'],u['id'],u['id'],u['role'],u['id'],u['role'],u['id'],u['role'],u['id'],u['role'],u['id'],u['company']))
+  if u['role']=='tech':
+   fixes={x['id']:x['correction'] for x in c.execute("SELECT id,correction FROM jobs WHERE company=? AND tech=? AND correction<>''",(u['company'],u['id']))}
+   for row in data:
+    if row['id'] in fixes: row['correction']=fixes[row['id']]
   if u['role']=='office':
    # Private dispatch fields stay off the shared technician response.
-   extra=rows(c,'''SELECT j.id,k.phone,a.created updated,a.action latest_action,
+   extra=rows(c,'''SELECT j.id,j.version,j.correction,(SELECT MAX(created) FROM activity WHERE job=j.id AND action='Work updated: Completed') completed_at,EXISTS(SELECT 1 FROM invoices WHERE job=j.id) invoiced,k.phone,a.created updated,a.action latest_action,
      (SELECT MAX(arrival) FROM labor WHERE job=j.id AND uid=j.tech AND departure IS NULL) clock_start
      FROM jobs j JOIN customers k ON k.id=j.customer AND k.company=j.company
      LEFT JOIN activity a ON a.id=(SELECT MAX(id) FROM activity WHERE company=j.company AND job=j.id)
@@ -289,6 +336,7 @@ def create(v:Job,r:Request):
  with db() as c:
   u=user(r,c,True); checktech(c,u,v.tech)
   if v.type not in ('Installation','Service','Maintenance','Warranty') or not c.execute('SELECT 1 FROM customers WHERE id=? AND company=?',(v.customer,u['company'])).fetchone(): fail(400,'Invalid job')
+  check_slot(c,u,v.tech,v.scheduled,v.scheduled_end)
   i=c.execute('INSERT INTO jobs(company,customer,tech,title,type,instructions,scheduled,status) VALUES(?,?,?,?,?,?,?,?)',(u['company'],v.customer,v.tech,v.title,v.type,v.instructions,v.scheduled,'Assigned' if v.tech else 'Unassigned')).lastrowid
   c.execute('UPDATE jobs SET priority=?,scheduled_end=?,materials=?,access_notes=?,equipment_plan=? WHERE id=?',(v.priority,v.scheduled_end,v.materials,v.access_notes,v.equipment_plan,i))
   key=DEFAULTS[v.type] if v.checklist is None else v.checklist
@@ -305,9 +353,12 @@ def detail(i:int,r:Request):
   if u['role']=='office' and j['status'] in ('Completed','Closed'):
    invoice=c.execute('SELECT serial,status FROM invoices WHERE job=? AND company=?',(i,u['company'])).fetchone()
    d['invoice_summary']=dict(invoice) if invoice else None
+  if u['role']=='office':d['reviews']=rows(c,'SELECT decision,reason,created,users.name FROM job_reviews JOIN users ON users.id=uid WHERE job=? ORDER BY job_reviews.rowid DESC',(i,))
   if own: d['customer_info']=dict(c.execute('SELECT * FROM customers WHERE id=?',(j['customer'],)).fetchone())
   else:
    for k in ('customer','instructions','notes','signature','signer','signed_at','materials','access_notes','equipment_plan'): d.pop(k,None)
+  d['exceptions']=json.loads(j['exceptions']) if own else {}
+  if not own:d.pop('correction',None)
   d['reading_sections']=reading_sections(j) if own else []
   d['reading_values']=json.loads(j['reading_values']) if own else {}
   d['reading_fields']=json.loads(d['reading_fields'])
@@ -319,17 +370,23 @@ def dispatch(i:int,v:Dispatch,r:Request):
   if j['status'] in ('Completed','Closed','Cancelled'): fail(409,'Job is finalized')
   if j['tech']!=v.tech and j['tech'] is not None and c.execute('SELECT 1 FROM labor WHERE job=? AND uid=? AND departure IS NULL',(i,j['tech'])).fetchone(): fail(409,'Technician must clock out before reassignment')
   status=j['status'] if j['tech']==v.tech and v.tech else ('Assigned' if v.tech else 'Unassigned')
+  if v.version is not None and j['version']!=v.version:fail(409,'Assignment changed. Reload before dispatch.')
   end=j['scheduled_end']
   if j['scheduled']!=v.scheduled and end:
    from datetime import datetime
    try: end=(datetime.fromisoformat(v.scheduled)+(datetime.fromisoformat(end)-datetime.fromisoformat(j['scheduled']))).isoformat(timespec='minutes')
    except ValueError: end=''
+  if v.scheduled_end is not None:end=v.scheduled_end
+  check_slot(c,u,v.tech,v.scheduled,end,i)
   c.execute('UPDATE jobs SET tech=?,scheduled=?,scheduled_end=?,status=?,version=version+1 WHERE id=?',(v.tech,v.scheduled,end,status,i)); audit(c,u,i,'Dispatch updated')
  return {'ok':True}
 @app.post('/api/jobs/{i}/work')
 def work(i:int,v:Work,r:Request):
  with db() as c:
   u=user(r,c); j=job(c,u,i,True)
+  if v.actor is not None and u['id']!=v.actor:fail(403,'Account changed. Sign in again.')
+  prior=receipt(c,u,i,'work',v.sync_id)
+  if prior:return prior
   if j['version']!=v.version: fail(409,'Job changed; reload')
   transitions={'Assigned':['En route','On site','In progress','On hold'],'En route':['On site','On hold'],'On site':['In progress','On hold'],'In progress':['On hold','Completed'],'On hold':['In progress','En route'],'Completed':['Closed'],'Unassigned':[],'Closed':[],'Cancelled':[]}
   allowed=transitions[j['status']]+[j['status']]
@@ -337,14 +394,41 @@ def work(i:int,v:Work,r:Request):
   if v.status not in allowed or (v.status=='Closed' and u['role']!='office'): fail(400,'Invalid status transition')
   if j['status'] in ('Completed','Closed','Cancelled'):
    if u['role']!='office' or v.status!='Closed' or j['status']!='Completed': fail(409,'Job is finalized')
+   if not v.review.strip():fail(409,'Approve the documentation from the office overview first')
+   c.execute("INSERT INTO job_reviews(job,uid,decision,reason,version) VALUES(?,?,'approved',?,?)",(i,u['id'],v.review.strip(),v.version))
+   audit(c,u,i,'Office review approved')
    c.execute("UPDATE jobs SET status='Closed',version=version+1 WHERE id=?",(i,)); audit(c,u,i,'Closed'); return {'ok':True}
   tasks=rows(c,'SELECT id FROM tasks WHERE job=?',(i,)); ids={t['id'] for t in tasks}
   if not set(v.done)<=ids: fail(400,'Invalid checklist')
   if v.status in ('Completed','Cancelled') and c.execute('SELECT 1 FROM labor WHERE job=? AND departure IS NULL',(i,)).fetchone(): fail(409,'Close any open time entries first')
   if v.status=='Completed' and (set(v.done)!=ids or not j['signature']): fail(400,'Checklist and signature required')
+  if v.status=='Completed':c.execute("UPDATE jobs SET correction='' WHERE id=?",(i,))
+  if v.exceptions is not None:
+   groups=reading_sections(j)
+   if any(k not in {str(n) for n in range(len(groups))} or not 3<=len(reason.strip())<=240 for k,reason in v.exceptions.items()):fail(400,'Give a reason for each not applicable section (3 to 240 characters)')
+   c.execute('UPDATE jobs SET exceptions=? WHERE id=?',(json.dumps(v.exceptions),i))
   if v.readings:save_readings(c,u,j,v.readings)
   for t in ids: c.execute('UPDATE tasks SET done=? WHERE id=?',(int(t in v.done),t))
   c.execute('UPDATE jobs SET status=?,notes=?,version=version+1 WHERE id=?',(v.status,v.notes,i)); audit(c,u,i,'Work updated: '+v.status)
+  receipt(c,u,i,'work',v.sync_id,{'ok':True})
+ return {'ok':True}
+
+class Correction(BaseModel):
+ version:int
+ reason:str=Field(min_length=3,max_length=500)
+
+@app.post('/api/jobs/{i}/return')
+def return_job(i:int,v:Correction,r:Request):
+ with db() as c:
+  u=user(r,c,True); j=job(c,u,i)
+  if j['status']!='Completed' or j['version']!=v.version:fail(409,'Refresh and review this job again')
+  if len(v.reason.strip())<3:fail(400,'Describe what needs correcting')
+  if c.execute('SELECT 1 FROM invoices WHERE job=?',(i,)).fetchone():fail(409,'Already invoiced')
+  signed={key:j[key] for key in ('notes','signature','signed_at','signer','reading_values','exceptions')}
+  signed['tasks']=rows(c,'SELECT * FROM tasks WHERE job=?',(i,))
+  c.execute("INSERT INTO job_reviews(job,uid,decision,reason,version,signed_copy) VALUES(?,?,'returned',?,?,?)",(i,u['id'],v.reason.strip(),v.version,json.dumps(signed)))
+  c.execute("UPDATE jobs SET status=?,correction=?,signature=NULL,signer=NULL,signed_at=NULL,version=version+1 WHERE id=?",('On hold' if j['tech'] else 'Unassigned',v.reason.strip(),i))
+  audit(c,u,i,'Returned for correction. New signature required.')
  return {'ok':True}
 def mutable(j):
  if j['status'] in ('Completed','Closed','Cancelled'): fail(409,'Job is finalized')
@@ -364,7 +448,7 @@ def sign(i:int,v:Signature,r:Request):
   u=user(r,c); mutable(job(c,u,i,True)); c.execute('UPDATE jobs SET signature=?,signer=?,signed_at=CURRENT_TIMESTAMP,version=version+1 WHERE id=?',(v.image,v.signer,i)); audit(c,u,i,'Customer acknowledgment signed')
  return {'ok':True}
 @app.post('/api/jobs/{i}/attachments')
-async def upload(i:int,r:Request,file:UploadFile=File(...),share:bool=Form(False),reference:bool=Form(False),caption:str=Form('',max_length=400),section_key:str=Form('',max_length=6)):
+async def upload(i:int,r:Request,file:UploadFile=File(...),share:bool=Form(False),reference:bool=Form(False),caption:str=Form('',max_length=400),section_key:str=Form('',max_length=6),sync_id:str=Form('',max_length=80),actor:int|None=Form(None)):
  with db() as c: u=user(r,c,reference); mutable(job(c,u,i,True))
  raw=await file.read(10*1024*1024+1)
  if len(raw)>10*1024*1024: fail(413,'10 MB limit')
@@ -383,6 +467,9 @@ async def upload(i:int,r:Request,file:UploadFile=File(...),share:bool=Form(False
  name=Path(file.filename or 'attachment').name[:180]; path=secrets.token_hex(24)
  with db() as c:
   u=user(r,c,reference); j=job(c,u,i,True); mutable(j)
+  if actor is not None and u['id']!=actor:fail(403,'Account changed. Sign in again.')
+  prior=receipt(c,u,i,'photo',sync_id)
+  if prior:return prior
   if section_key:
    groups=reading_sections(j)
    if section_key not in {str(n) for n in range(len(groups))}:fail(400,'Unknown checklist section')
@@ -390,6 +477,7 @@ async def upload(i:int,r:Request,file:UploadFile=File(...),share:bool=Form(False
    name=(title.replace('/','-')+' - '+name)[:180]
   (DATA/'files'/path).write_bytes(raw); c.execute('INSERT INTO attachments(job,name,path,mime,shared,created_at,office_note,section_key) VALUES(?,?,?,?,?,CURRENT_TIMESTAMP,?,?)',(i,name,path,mime,int(share and mime.startswith('image/')),caption.strip() if reference else None,section_key))
   photo_id=c.execute('SELECT last_insert_rowid()').fetchone()[0]
+  receipt(c,u,i,'photo',sync_id,dict(ok=True,id=photo_id,name=name))
   audit(c,u,i,'Office jobsite photo added' if reference else (title+' photo added' if section_key else 'Attachment added'))
  return {'ok':True,'id':photo_id,'name':name}
 @app.get('/api/attachments/{i}')

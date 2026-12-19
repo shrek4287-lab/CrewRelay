@@ -15,7 +15,7 @@ class Templates(unittest.TestCase):
   h={'Authorization':'Bearer '+post('login',creds)['token']}
   cust=post('customers',dict(name='Sample',address='1 Example St'),h)['id']
   catalog=c.get('/api/checklists',headers=h).json()
-  self.assertEqual(len(catalog),9)
+  self.assertEqual(len(catalog),128)
   self.assertNotIn('gas pressure',str(catalog['ac']['fields']))
   self.assertIn('Subcooling',str(catalog['ac']['fields']))
   self.assertIn('Temperature rise',str(catalog['furnace']['fields']))
@@ -30,4 +30,4 @@ class Templates(unittest.TestCase):
    self.assertEqual([{'label':t['label'],'phase':t['phase']} for t in job['tasks']],spec['tasks'])
   for k in ['furnace','invalid']:
    post('jobs',dict(customer=cust,title='Mismatch',checklist=k,type='Service'),h,400)
-  self.assertEqual(len(c.get('/api/jobs',headers=h).json()),9)
+  self.assertEqual(len(c.get('/api/jobs',headers=h).json()),len(catalog))

@@ -25,7 +25,7 @@ class Flow(unittest.TestCase):
   r=c.post('/api'+p+'/attachments',headers=tech,files={'file':('test.png',base64.b64decode(png),'image/png')}); self.assertEqual(r.status_code,200,r.text)
   d=c.get('/api'+p,headers=tech).json(); aid=d['attachments'][0]['id']; self.assertEqual(c.get('/api/attachments/'+str(aid),headers=b).status_code,404)
   post(p+'/work',dict(status='Completed',notes='Done',done=ids,version=d['version']),tech)
-  d=c.get('/api'+p,headers=a).json(); post(p+'/work',dict(status='Closed',notes='Done',done=ids,version=d['version']),a)
+  d=c.get('/api'+p,headers=a).json(); post(p+'/work',dict(status='Closed',review='Reviewed',notes='Done',done=ids,version=d['version']),a)
   self.assertEqual(c.get('/api'+p,headers=a).json()['status'],'Closed'); self.assertEqual(c.get('/').status_code,200)
   pdf=c.get('/api/ops/'+str(j)+'/report',headers=a); self.assertEqual(pdf.status_code,200,pdf.text[:200]); self.assertTrue(pdf.content.startswith(b'%PDF'))
   self.assertEqual(c.get('/api/ops/'+str(j)+'/report',headers=b).status_code,404)

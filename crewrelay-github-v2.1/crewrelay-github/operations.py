@@ -128,6 +128,10 @@ def report(i:int,r:Request):
  section('Work instructions and notes',[j['instructions'] or 'No instructions',j['notes'] or 'No notes'])
  table('Equipment',['Manufacturer','Model','Serial'],[[e['manufacturer'],e['model'],e['serial']] for e in equipment],[170,170,170])
  section(j['checklist_name'] or 'Checklist',[('Complete — ' if t['done'] else 'Pending — ')+(t['phase']+' · ' if t['phase'] else '')+t['label'] for t in tasks])
+ import json
+ from app import reading_sections
+ exceptions=json.loads(j['exceptions'])
+ if exceptions:section('Not applicable',[g['title']+' — '+exceptions[str(n)] for n,g in enumerate(reading_sections(j)) if str(n) in exceptions])
  section('Visit findings' if j['checklist_name'] and j['type']!='Installation' else 'Commissioning readings',[x['created']+' UTC: '+x['body'] for x in readings])
  table('Materials',['Part','Required','Used'],[[x['name'],x['quantity'],x['used']] for x in parts],[330,90,90])
  section('Equipment history',[f'{x["serial"]}: {x["event"]} | Warranty: {x["warranty"]}' for x in history])

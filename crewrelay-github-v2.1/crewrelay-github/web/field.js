@@ -20,7 +20,7 @@ function myJobs(all){
   ${sections.map(name=>`<h2 class="queue-group">${name}</h2><div class="grid crew-queue">${selected.filter(j=>group(j)===name).map(j=>`<article class="card">
   <div class="row"><small>JOB-${j.id}</small><span class="pill">${esc(j.status)}</span></div>
   <h2>${esc(j.title)}</h2><strong>${esc(j.customer_name)}</strong>
-  <p>${esc(prettyDate(j.scheduled))}</p><div class="job-meta"><span>${esc(j.checklist_name||j.type)}</span><span>${esc(j.priority)} priority</span><span>${j.photo_count} photos</span>${j.office_photos?`<b class="ref-label">${Number(j.office_photos)} from office</b>`:''}</div>
+  <p>${esc(prettyDate(j.scheduled))}${j.scheduled_end?' · Finish '+esc(prettyDate(j.scheduled_end)):''}</p>${j.correction&&!finished(j.status)?'<strong class="attention">Correction requested</strong>':''}<div class="job-meta"><span>${esc(j.checklist_name||j.type)}</span><span>${esc(j.priority)} priority</span><span>${j.photo_count} photos</span>${j.office_photos?`<b class="ref-label">${Number(j.office_photos)} from office</b>`:''}</div>
   ${j.address?`<a class="queue-address" href="${esc(mapLinks(j.address).directions)}" target="_blank" rel="noopener noreferrer" title="Get directions in Google Maps">${esc(j.address)} ↗</a>`:''}
   <div class="bar"><i style="width:${Number(j.progress)}%"></i></div><div class="row"><small>${j.progress}% checklist</small><button data-job="${j.id}">${j.my_open_clock||group(j)==='Underway'?'Continue job':finished(j.status)?'Review job':'View job'}</button></div></article>`).join('')}</div>`).join('')||'<section>No jobs in this view. Your office assigns your work.</section>'}`;
   main.querySelectorAll('[data-end-shift]').forEach(b=>b.onclick=safe(async()=>{
@@ -186,7 +186,7 @@ function bindPicker(root){
         out.textContent='Uploading '+file.name+'…';
         const data=new FormData();
         data.append('file',file);data.append('reference','true');data.append('caption',row.querySelector('textarea').value);
-        try{await api('/jobs/'+id+'/attachments',data);rows.delete(row);row.remove()}
+        try{await FieldStore.photo(id,data);rows.delete(row);row.remove()}
         catch(e){failed.push(file.name+' — '+e.message)}
       }
       out.textContent=failed.length?'Upload failed. '+failed.join(' · '):'Photos saved';
@@ -268,6 +268,7 @@ function technicianGuide(j,o,ops,saved,refresh,prevY){
     const call=document.createElement('a');call.href='tel:'+phone;call.className='link-button secondary-link';call.textContent='Call customer';
     brief.querySelector('p').append(' ',call);
   }
+  if(j.correction)host.insertAdjacentHTML('afterbegin','<p class="attention">Office correction · '+esc(j.correction)+'</p>');
   panels.Brief.append(brief);
   if(office){
     const link=button(brief,'Review office photos · '+j.attachments.filter(x=>x.office_note!=null).length,()=>office.scrollIntoView({block:'start'}),true);
@@ -307,7 +308,7 @@ function technicianGuide(j,o,ops,saved,refresh,prevY){
     <p>${plan.active.length?'Still clocked in · '+plan.active.map(x=>esc(x.name)).join(', '):'Clocked out'}</p>
     ${!plan.hoursLogged?'<small>No time recorded for you on this job.</small>':''}
     ${!final&&j.status!=='In progress'?'<p>Start or resume work before completing this job.</p>':''}`;
-  panels.Finish.append(check,sign);
+  check.insertAdjacentHTML('beforeend',evidencePanel(j));panels.Finish.append(check,sign);
   fold(panels.Finish,'time','Time entries',groups.Time);
   if(report)check.append(report);
   if(final&&j.notes){const text=document.createElement('p');text.textContent=j.notes;tool('Work').append(text)}
@@ -322,6 +323,8 @@ function technicianGuide(j,o,ops,saved,refresh,prevY){
         f.scrollIntoView({block:'center'});return toast('Save these edits first.');
       }
       if(host.dataset.saving)return;
+      if(status==='Completed'&&await FieldStore.blocked(j.id))return toast('Sync pending work and photos first.');
+      if(status==='Completed'&&evidence(j).some(x=>x.missing.length)&&!confirm('Some readings or photos are missing. Send these gaps to the office for review?'))return;
       if(status==='Completed'&&!confirm('Complete this job and send it to the office?'))return;
       host.dataset.saving='1';
       const controls=[...host.querySelectorAll('input,textarea,select,button')].filter(x=>!x.disabled);
@@ -441,13 +444,20 @@ function checklistPreview(form,catalog){
   const kind=form.elements.type,choice=form.elements.checklist,preview=form.querySelector('.check-preview');
   function render(){
     const spec=catalog[choice.value];
-    preview.innerHTML=`<summary>Preview · ${spec.tasks.length} tasks</summary>`+
-      spec.tasks.map((task,i)=>`${spec.tasks[i-1]?.phase!==task.phase?`<h3>${esc(task.phase)}</h3>`:''}<p>${i+1}. ${esc(task.label)}</p>`).join('')+
-      `<p class="muted">Record as applicable · ${spec.fields.map(esc).join(' · ')}</p>`;
+    const shots=spec.sections?.filter(x=>x.photo).length||0;
+    preview.innerHTML='<summary>Preview · '+spec.tasks.length+' tasks'+(shots?' · '+shots+' photo prompts':'')+'</summary>'+
+      spec.tasks.map((task,i)=>{
+        const group=spec.sections?.[i];
+        return '<h3>'+(i+1)+' · '+esc(task.phase)+'</h3><p>'+esc(task.label)+'</p>'+
+          (group?'<p>'+group.fields.map(esc).join(' · ')+'</p>'+(group.photo?'<p class="photo-tip">Photo · '+esc(group.photo)+'</p>':''):'');
+      }).join('')+(spec.sections?'':'<p>'+spec.fields.map(esc).join(' · ')+'</p>');
   }
   function options(){
-    choice.innerHTML=Object.entries(catalog).filter(([,s])=>s.kind===kind.value)
-      .map(([k,s])=>`<option value="${esc(k)}">${esc(s.name)}</option>`).join('');
+    const rows=Object.entries(catalog).filter(([,s])=>s.kind===kind.value);
+    const category=rows.filter(([,s])=>!s.sections);
+    const specific=rows.filter(([,s])=>s.sections).sort((a,b)=>a[1].name.localeCompare(b[1].name));
+    const list=arr=>arr.map(([k,s])=>'<option value="'+esc(k)+'">'+esc(s.name)+'</option>').join('');
+    choice.innerHTML=list(category)+'<optgroup label="Choose equipment">'+list(specific)+'</optgroup>';
     render();
   }
   kind.addEventListener('change',options);
@@ -469,7 +479,7 @@ function readingCards(j,edit){
   if(!groups.length)return checklistItems(j.tasks,edit);
   const paired=groups.length===j.tasks.length&&groups.every((g,n)=>g.title===j.tasks[n].phase);
   const first=paired?j.tasks.findIndex(t=>!t.done):0;
-  const hint=edit?'<p class="muted">Photos save immediately to this job. Tap Save work for readings and checkmarks. Note any skipped checks and why in Work notes.</p>':'';
+  const hint=edit?'<p class="muted">Photos upload automatically. Check the sync status before leaving. Tap Save work for readings and checkmarks. Note any skipped checks and why in Work notes.</p>':'';
   return (paired?'':checklistItems(j.tasks,edit))+hint+groups.map((g,n)=>{
     const images=j.attachments.filter(a=>a.section_key===String(n));
     const task=paired?j.tasks[n]:null;
@@ -478,7 +488,7 @@ function readingCards(j,edit){
       '<p>'+esc(label)+' · <strong>'+esc(j.reading_values[label]||'Not recorded')+'</strong></p>').join('');
     const check=task?checklistItems([{...task,phase:''}],edit):'';
     const controls=edit?'<div class="shot-actions"><button type="button" data-shot="camera">Take photo</button><button type="button" class="secondary" data-shot="library">Choose photos</button></div><small role="status">Private · JPEG or PNG · 10 MB each</small>':'';
-    return '<details class="reading-card" data-section="'+n+'" '+(n===first?'open':'')+'><summary><span>'+esc(g.title)+'</span> <small>'+ (task?.done?'✓ · ':'')+'<span data-count>'+images.length+'</span> 📷</small></summary><div class="reading-body">'+fields+
+    return '<details class="reading-card" data-section="'+n+'" '+(n===first?'open':'')+'><summary><span>'+esc(g.title)+'</span> <small>'+ (task?.done?'✓ · ':'')+'<span data-count>'+images.length+'</span> 📷</small></summary><div class="reading-body">'+(g.photo?'<p class="photo-tip"><strong>Photo</strong> · '+esc(g.photo)+'</p>':g.photo===''?'<p class="muted">Optional photo</p>':'')+fields+
       '<div class="reading-images">'+images.map(a=>readingImage(a.id,g.title)).join('')+'</div>'+controls+check+'</div></details>';
   }).join('');
 }
@@ -489,6 +499,7 @@ function readingImage(id,label){
 function setupReadings(j){
   const work=$('#work');
   if(!work||!j.reading_sections?.length)return;
+  readingNavigator(work,j);
   // The legacy form stays available on jobs without a saved field list.
   $('#commission')?.remove();
   if(me.role==='office')main.querySelector('[data-group="Readings"]')?.remove();
@@ -506,21 +517,21 @@ function setupReadings(j){
         const dock=work.closest('.tech-guide'),shots=work.querySelectorAll('[data-shot]');
         work.dataset.pending='1';shots.forEach(b=>b.disabled=true);
         dock?.updateDock();
-        let saved=0;const failed=[];
+        let saved=0,queued=0;const failed=[];
         try{
           for(const file of picker.files){
             info.textContent='Uploading '+file.name+'…';
             try{
-              if(file.size>10485760)throw Error('Over 10 MB');
+
               const fd=new FormData();fd.append('file',file);fd.append('section_key',key);
-              const a=await api('/jobs/'+j.id+'/attachments',fd);
+              const a=await FieldStore.photo(j.id,fd);if(a.queued){queued++;continue}
               saved++;
               card.querySelector('.reading-images').insertAdjacentHTML('beforeend',readingImage(a.id,title));
               card.querySelector('[data-count]').textContent=card.querySelectorAll('.reading-images a').length;
               if(work.isConnected)main.querySelector('.grid.photos')?.insertAdjacentHTML('beforeend','<div><p>'+esc(a.name)+'</p>'+readingImage(a.id,title)+'</div>');
             }catch(e){failed.push(file.name+' — '+e.message)}
           }
-          info.textContent=saved+' saved to '+title+(failed.length?' · Retry failed files. '+failed.join(' · '):'');
+          info.textContent=saved+' saved to '+title+(queued?' · '+queued+' queued on device':'')+(failed.length?' · Retry failed files. '+failed.join(' · '):'');
         }finally{
           delete work.dataset.pending;shots.forEach(b=>b.disabled=false);dock?.updateDock();
         }
@@ -528,4 +539,33 @@ function setupReadings(j){
       picker.click();
     };
   }
+}
+
+function readingNavigator(work,j){
+  const cards=[...work.querySelectorAll('.reading-card')];
+  if(!cards.length)return;
+  const box=document.createElement('div');
+  box.className='reading-nav';
+  box.innerHTML='<label>Jump to a section<select><option value="">Choose a reading or task</option></select></label><button type="button" class="secondary">Next missing photo</button><small role="status"></small>';
+  const select=box.querySelector('select'),button=box.querySelector('button'),status=box.querySelector('small');
+  j.reading_sections.forEach((g,n)=>select.add(new Option((n+1)+' · '+g.title,String(n))));
+  function go(n){
+    cards[n].open=true;select.value=String(n);
+    cards[n].scrollIntoView({block:'start'});
+    cards[n].querySelector('summary').focus({preventScroll:true});
+  }
+  select.onchange=()=>{if(select.value!=='')go(+select.value)};
+  function missing(){
+    return cards.map((c,i)=>i).filter(i=>j.reading_sections[i].photo!==''&&
+      !(cards[i].querySelector('[data-skip]')?.checked??j.exceptions[i])&&!cards[i].querySelector('.reading-images img'));
+  }
+  function refresh(){
+    const gaps=missing();button.disabled=!gaps.length;
+    status.textContent=gaps.length?gaps.length+' sections without a confirmed photo':'No outstanding photo prompts';
+  }
+  button.onclick=()=>{const gaps=missing();if(gaps.length)go(gaps.find(n=>n>Number(select.value||-1))??gaps[0])};
+  work.before(box);work.addEventListener('change',refresh);
+  const observer=new MutationObserver(refresh);
+  cards.forEach(c=>observer.observe(c.querySelector('.reading-images'),{childList:true}));
+  refresh();box.refresh=refresh;
 }

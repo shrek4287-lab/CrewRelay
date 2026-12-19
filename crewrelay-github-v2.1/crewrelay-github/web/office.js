@@ -21,9 +21,9 @@ function officeBoard(jobs){
     All:()=>true,Today:x=>x.scheduled?.slice(0,10)===day&&!finished(x.status),
     Assigned:x=>x.status==='Assigned',Underway:x=>['En route','On site','In progress'].includes(x.status),
     'On hold':x=>x.status==='On hold',Unassigned:x=>!x.tech&&!finished(x.status),
-    Completed:x=>x.status==='Completed',Closed:x=>x.status==='Closed',Cancelled:x=>x.status==='Cancelled'
+    'Finished today':x=>['Completed','Closed'].includes(x.status)&&x.completed_at&&new Date(x.completed_at.replace(' ','T')+'Z').toLocaleDateString('sv-SE')===day,'Late':isLate,'Needs review':x=>x.status==='Completed','Ready to invoice':x=>x.status==='Closed'&&!x.invoiced,'Corrections':x=>x.correction&&!finished(x.status),Closed:x=>x.status==='Closed',Cancelled:x=>x.status==='Cancelled'
   };
-  const tier=j=>finished(j.status)?7:j.priority==='Emergency'?0:filters.Underway(j)?1:filters.Today(j)?2:j.status==='On hold'?3:!j.tech?4:j.scheduled?5:6;
+  const tier=j=>j.correction&&!finished(j.status)?0:finished(j.status)?7:j.priority==='Emergency'?0:filters.Underway(j)?1:filters.Today(j)?2:j.status==='On hold'?3:!j.tech?4:j.scheduled?5:6;
   const sorted=[...jobs].sort((a,b)=>tier(a)-tier(b)||(finished(a.status)?-1:1)*(a.scheduled||'').localeCompare(b.scheduled||'')||b.id-a.id);
   if(!filters[filter])filter='All';
   if(!$('#dispatch-results')){
@@ -45,7 +45,7 @@ function officeBoard(jobs){
     const list=matches.filter(filters[filter]);
     result.innerHTML=list.map(j=>`<article class="dispatch-row">
       <div class="dispatch-heading"><small>JOB-${j.id} · ${esc(j.checklist_name||j.type)}</small>${officeStatus(j)}</div>
-      <div class="dispatch-grid"><div><button class="job-title" data-job="${j.id}">${esc(j.title)}</button>
+      ${isLate(j)?'<b class="attention">Past scheduled time</b>':''}${j.correction&&!finished(j.status)?'<b class="attention">Correction requested</b>':''}<div class="dispatch-grid"><div><button class="job-title" data-job="${j.id}">${esc(j.title)}</button>
       <b>${esc(j.customer_name)}</b><span>${esc(j.address)}</span>${officePhone(j.phone)}</div>
       <div><small>Technician</small><b>${esc(j.technician||'Unassigned')}</b><span>${officeWhen(j.scheduled)}</span>
       ${j.clock_start?`<strong class="clock-on">Clocked in · ${officeWhen(j.clock_start,true)}</strong>`:''}</div>
@@ -133,9 +133,9 @@ function officeJob(j,o,ops,prior,refresh,prevY){
   if(files)shortcuts.append(files);
   if(report){
     shortcuts.append(report);
-    add(shortcuts,invoice?invoiceNo(invoice.serial)+' · '+invoice.status:'Create invoice',()=>openInvoice(j.id)).dataset.officeInvoice='1';
+    if(j.status==='Closed'||invoice)add(shortcuts,invoice?invoiceNo(invoice.serial)+' · '+invoice.status:'Create invoice',()=>openInvoice(j.id)).dataset.officeInvoice='1';
   }
-  panel('Overview',highlights);
+  panel('Overview',officeReview(j,o,add,show),highlights);
   panel('Dispatch',dispatch,brief);
   panel('Work',tools,node('Work'),node('Equipment'));
   panel('Photos',office,node('Photos'));
