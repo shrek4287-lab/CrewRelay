@@ -38,6 +38,7 @@ const assert=require('node:assert/strict');
   await page.getByRole('button',{name:'Create job',exact:true}).click();
   await page.getByRole('heading',{name:'Example job',exact:true}).waitFor();
   const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=','base64');
+  await page.locator('[data-pane=Photos]').click();
   await page.locator('#upload input[type=file]').setInputFiles([{name:'before.png',mimeType:'image/png',buffer:png},{name:'after.png',mimeType:'image/png',buffer:png}]);
   await page.getByRole('button',{name:'Upload files'}).click();
   await page.getByText('2 file(s) saved to customer history.').waitFor();

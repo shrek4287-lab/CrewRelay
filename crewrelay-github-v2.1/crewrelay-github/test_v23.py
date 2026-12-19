@@ -28,7 +28,7 @@ class FieldTests(unittest.TestCase):
   with browser.websocket_connect('/api/live',headers={'Origin':public_url(),'Cookie':'crewrelay_session='+browser.cookies['crewrelay_session']}) as stream:
    initial=stream.receive_json()
    self.assertEqual(initial,{'uid':uid,'revision':0})
-   customer=post(office,'customers',{'name':'Example Home','address':'Fixture Rd'})['id']
+   customer=post(office,'customers',{'name':'Example Home','address':'Fixture Rd','phone':'555-0100'})['id']
    i=post(office,'jobs',dict(customer=customer,tech=uid,title='Furnace',type='Installation'))['id']
    received=stream.receive_json()
    self.assertGreater(received['revision'],initial['revision'])
@@ -49,6 +49,18 @@ class FieldTests(unittest.TestCase):
    running=office.get('/api/'+path).json()
    self.assertEqual((running['status'],running['notes']),('In progress',work['notes']))
    self.assertTrue(browser.get('/api/jobs').json()[0]['my_open_clock'])
+   dispatch=office.get('/api/jobs').json()[0]
+   self.assertEqual(dispatch['phone'],'555-0100')
+   self.assertEqual(dispatch['technician'],'Installer')
+   self.assertTrue(dispatch['clock_start'])
+   self.assertEqual(dispatch['latest_action'],'Clock in')
+   self.assertTrue(dispatch['updated'])
+   self.assertNotIn('phone',browser.get('/api/jobs').json()[0])
+   self.assertNotIn('clock_start',browser.get('/api/jobs').json()[0])
+   public=TestClient(app).get('/api/public-checklists').json()
+   self.assertEqual(len(public),7)
+   for spec in public.values(): self.assertEqual(set(spec),{'name','tasks'})
+   self.assertNotIn('Fixture Rd',str(public))
    post(office,path+'/dispatch',dict(tech=None),409)
    post(browser,f'ops/{i}/clock/out',{})
    post(office,path+'/dispatch',dict(tech=None))

@@ -2,6 +2,7 @@
 const priorBoard=board;
 board=async function(){
  await priorBoard();
+ if(view==='Team board'&&me?.role==='office')return;
  if(!['Team board','My jobs'].includes(view))return;
  let cards=[...main.querySelectorAll('.card')];
  try{
@@ -19,7 +20,7 @@ board=async function(){
   }
   if(!all.length&&me.role==='office'&&!main.querySelector('.getting-started')){
    const intro=document.createElement('section');intro.className='getting-started';
-   intro.innerHTML='<h2>Set up your first job</h2><p>Start with a technician and a customer, then create a job and assign it to the crew.</p><div class="row"><button data-setup="Team">1. Add team</button><button data-setup="Customers">2. Add customer</button><button data-setup="New job">3. Create job</button></div>';
+   intro.innerHTML='<h2>Set up your first job</h2><p>Add a customer and technician, then assign the first job.</p><div class="row"><button data-setup="Team">1. Add team</button><button data-setup="Customers">2. Add customer</button><button data-setup="New job">3. Create job</button></div>';
    main.prepend(intro);intro.querySelectorAll('[data-setup]').forEach(b=>b.onclick=safe(()=>navigate(b.dataset.setup)));
   }
  }catch{}
@@ -43,7 +44,7 @@ async function statusBanner(){
 }
 const originalStart=start;
 start=async function(){await originalStart();await statusBanner();if(location.hash==='#billing'){history.replaceState(null,'',location.pathname);await navigate('Billing')}};
-const finalAuth=auth;auth=function(register=false){finalAuth(register);$('#account-banner').hidden=true;let h=main.querySelector('section');if(h){let a=document.createElement('a');a.href='/';a.className='back-home';a.textContent='← Back to CrewRelay';h.prepend(a);if(register){let p=document.createElement('p');p.className='muted';p.textContent='Create your company workspace and invite your crew. In preview or sandbox mode, use fictional records only.';h.querySelector('h1').after(p)}}}
+const finalAuth=auth;auth=function(register=false){finalAuth(register);$('#account-banner').hidden=true;let h=main.querySelector('section');if(h){let a=document.createElement('a');a.href='/';a.className='back-home';a.textContent='← Back to CrewRelay';h.prepend(a);if(register){let p=document.createElement('p');p.className='muted';p.textContent='Create the owner account, then add technicians under Team.';h.querySelector('h1').after(p)}}}
 let linkMatch=location.hash.match(/^#(reset|verify)=([\w-]+)$/);
 if(linkMatch){
  const kind=linkMatch[1], recoveryToken=linkMatch[2];

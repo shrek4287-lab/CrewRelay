@@ -99,6 +99,7 @@ function installFieldTools(j,o){
 }
 function stopSync(){
   syncStop?.();syncStop=null;
+  if(typeof dispatchReturn!=='undefined')dispatchReturn=null;
   $('#sync').hidden=true;currentJob=null;detailSequence++;displayedRevision=-1;
 }
 function beginSync(){
@@ -168,7 +169,7 @@ function bindPicker(root){
         out.textContent+=file.name+' skipped. Choose a JPEG or PNG up to 10 MB. ';continue;
       }
       const row=document.createElement('div');
-      row.innerHTML='<img alt="Selected photo"><label><span></span><textarea maxlength="400" rows="2" placeholder="Old furnace — check clearance on the left"></textarea></label><button type="button" class="secondary">Remove</button>';
+      row.innerHTML='<img alt="Selected photo"><label><span></span><textarea maxlength="400" rows="2" placeholder="What should the technician look for?"></textarea></label><button type="button" class="secondary">Remove</button>';
       row.querySelector('span').textContent='Crew note · '+file.name;
       const img=row.querySelector('img'),url=URL.createObjectURL(file);
       img.onload=img.onerror=()=>URL.revokeObjectURL(url);img.src=url;

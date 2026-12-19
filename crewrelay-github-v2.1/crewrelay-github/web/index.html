@@ -3,7 +3,7 @@
 <head>
  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
  <meta name="description" content="CrewRelay is field service management for small HVAC companies. Dispatch technicians, track jobs and keep all your documentation in one place.">
- <title>CrewRelay | HVAC field operations, connected</title>
+ <title>CrewRelay | HVAC dispatch, service records and invoicing</title>
  <link rel="stylesheet" href="/marketing.css"><link rel="icon" href="/icon.png">
 </head>
 <body>
@@ -16,57 +16,45 @@
  <section class="hero wrap">
   <div class="hero-copy">
    <p class="eyebrow"><span class="dot"></span> Built for HVAC crews</p>
-   <h1>Keep your crew<br>in <em>the loop.</em></h1>
-   <p class="lead">Dispatch jobs, see every technician’s progress, capture field documentation and close work orders — all from one shared workspace.</p>
-   <div class="hero-actions"><a class="btn primary large" href="/app.html?signup=1">Start your 30-day trial <span aria-hidden="true">→</span></a><a class="btn outline large" href="#preview">See how it works</a></div>
-   <p class="fine">One company. One plan. $50 CAD per month after trial.</p>
+   <h1>Dispatch HVAC jobs.<br><em>Track the work.</em></h1>
+   <p class="lead">Check who is on site, read the latest job notes and call the customer from the job record. Send a PDF invoice when the job is complete.</p>
+   <div class="hero-actions"><a class="btn primary large" href="/app.html?signup=1">Start your 30-day trial <span aria-hidden="true">→</span></a><a class="btn outline large" href="#preview">Explore checklists</a></div>
+   <p class="fine">$50 CAD per company each month after the trial.</p>
   </div>
-  <div id="preview" class="preview" aria-label="Illustrative CrewRelay job board">
-   <div class="preview-top"><span><i></i><i></i><i></i></span><span>crewrelay / workspace</span><span class="preview-live">● Team board</span></div>
-   <div class="preview-app">
-    <aside><div class="mini-brand">CR</div><b>Workspace</b><div class="selected">▦ &nbsp; Team board</div><div>▤ &nbsp; My jobs</div><div>▧ &nbsp; Schedule</div><div>♙ &nbsp; Customers</div><div>⌕ &nbsp; Search</div></aside>
-    <div class="preview-main">
-     <div class="mini-heading"><div><small>OPERATIONS</small><h2>Team board</h2></div><span class="mini-button">+ New job</span></div>
-     <div class="mini-stats"><div><small>All jobs</small><strong>8</strong></div><div><small>Active</small><strong>3</strong></div><div><small>Unassigned</small><strong>2</strong></div><div><small>Completed</small><strong>3</strong></div></div>
-     <div class="mini-jobs">
-      <article><div class="mini-job-top"><small>JOB-1042</small><span class="state amber">In progress</span></div><h3>Furnace replacement</h3><p>8:00 AM · Installation</p><div class="crew"><span>RD</span> Ryan D. <b>75%</b></div><div class="track"><i style="width:75%"></i></div></article>
-      <article><div class="mini-job-top"><small>JOB-1043</small><span class="state blue">On site</span></div><h3>Heat pump install</h3><p>9:30 AM · Installation</p><div class="crew"><span>MT</span> Mike T. <b>50%</b></div><div class="track"><i style="width:50%"></i></div></article>
-      <article><div class="mini-job-top"><small>JOB-1044</small><span class="state neutral">Unassigned</span></div><h3>No heat service call</h3><p>11:00 AM · Service</p><div class="crew"><span>–</span> Awaiting dispatch <b>0%</b></div><div class="track"><i style="width:0%"></i></div></article>
-      <article><div class="mini-job-top"><small>JOB-1045</small><span class="state green">Completed</span></div><h3>Annual maintenance</h3><p>7:30 AM · Maintenance</p><div class="crew"><span>JL</span> James L. <b>100%</b></div><div class="track"><i class="done" style="width:100%"></i></div></article>
-     </div>
-    </div>
-   </div>
-   <p class="preview-caption">Illustrative workspace with sample jobs</p>
+  <div id="preview" class="preview" aria-label="CrewRelay job checklists">
+   <div class="catalog-head"><span>FIELD CHECKLISTS</span><label for="catalog-job">Choose a job type</label>
+    <select id="catalog-job" hidden></select></div>
+   <div id="catalog-body"><p>Office staff select a checklist when creating a job. Technicians save progress from the job’s Work tab.</p></div>
   </div>
  </section>
  <div class="trust-strip"><div class="wrap"><span>Office-controlled dispatch</span><span>Shared technician visibility</span><span>Mobile-ready job records</span></div></div>
  <section class="wrap section" id="features">
-  <div class="section-head"><p class="eyebrow">From dispatch to documentation</p><h2>Everything your crew needs<br>to finish the job.</h2><p>Less chasing down updates. More time doing the work.</p></div>
+  <div class="section-head"><p class="eyebrow">From dispatch to documentation</p><h2>One record for each installation and service call</h2><p>Office staff and technicians see the same saved job status, checklist progress and shared photos.</p></div>
   <div class="features">
-   <article><span class="feature-icon">▦</span><h3>Live job board</h3><p>See assigned, unassigned, active and completed work across your company. Checklists show actual progress.</p></article>
+   <article><span class="feature-icon">▦</span><h3>Live job board</h3><p>Search by phone, address or technician. Filter by assignment, progress or completion.</p></article>
    <article><span class="feature-icon">▧</span><h3>Dispatch & scheduling</h3><p>Office staff assign one technician per job, schedule jobs and move appointments on the desktop calendar.</p></article>
    <article><span class="feature-icon">▤</span><h3>Digital work orders</h3><p>Capture installation details, service notes, photos, attachments, materials and customer acknowledgment.</p></article>
    <article><span class="feature-icon">⌕</span><h3>Equipment history</h3><p>Find equipment serials and record installation, repair and warranty details with the customer’s history.</p></article>
    <article><span class="feature-icon">◷</span><h3>Field time tracking</h3><p>Record arrivals and departures for the technician. Review labour hours before closing a job.</p></article>
-   <article><span class="feature-icon">✓</span><h3>Completion documents</h3><p>Use commissioning records, checklists and a downloadable PDF work order to document the completed job.</p></article>
+   <article><span class="feature-icon">✓</span><h3>Work orders and invoices</h3><p>Download a signed work order and email an itemized CAD invoice for a completed job.</p></article>
   </div>
  </section>
- <section class="workflow" id="workflow"><div class="wrap section"><div class="section-head"><p class="eyebrow">One connected workflow</p><h2>From the office to the field<br>and back again.</h2></div><div class="steps">
-  <article><span>01</span><h3>Office creates & assigns</h3><p>Build the work order, choose the checklist and assign a technician.</p></article><article><span>02</span><h3>Technicians get to work</h3><p>Open assigned jobs on a phone, capture readings and photos, and track checklist progress.</p></article><article><span>03</span><h3>Office reviews & closes</h3><p>Review documentation, customer acknowledgment and labour records. Download the completed work order.</p></article>
+ <section class="workflow" id="workflow"><div class="wrap section"><div class="section-head"><p class="eyebrow">Job workflow</p><h2>How a job moves through CrewRelay</h2></div><div class="steps">
+  <article><span>01</span><h3>Office creates & assigns</h3><p>Build the work order, choose the checklist and assign a technician.</p></article><article><span>02</span><h3>Technicians get to work</h3><p>Open assigned jobs on a phone, capture readings and photos, and track checklist progress.</p></article><article><span>03</span><h3>Office reviews and invoices</h3><p>Review documentation, customer acknowledgment and labour records. Review charges and send the invoice by email.</p></article>
  </div></div></section>
  <section class="pricing wrap section" id="pricing">
-  <div class="section-head"><p class="eyebrow">Simple pricing</p><h2>One price for your entire team.</h2><p>No confusing feature tiers or per-technician subscription charges.</p></div>
-  <div class="plan"><div><p class="plan-name">CrewRelay Complete</p><div class="price">$50 <span>CAD / month</span></div><p>Per company, before applicable taxes.</p><a class="btn primary large" href="/app.html?signup=1">Create your company <span aria-hidden="true">→</span></a><p class="fine">30-day trial. Subscribe when you’re ready.</p></div><ul><li>Office & technician accounts</li><li>Shared live job board and dispatch calendar</li><li>Customer records and equipment history</li><li>Photos, checklists and commissioning records</li><li>Individual technician time tracking</li><li>PDF work orders and company data export</li><li>Stripe-hosted subscription management</li></ul></div>
+  <div class="section-head"><p class="eyebrow">Simple pricing</p><h2>One price for your entire team.</h2><p>The monthly fee covers all office staff and technicians in one company.</p></div>
+  <div class="plan"><div><p class="plan-name">CrewRelay Complete</p><div class="price">$50 <span>CAD / month</span></div><p>Per company, before applicable taxes.</p><a class="btn primary large" href="/app.html?signup=1">Create your company <span aria-hidden="true">→</span></a><p class="fine">30-day trial. Subscribe when you’re ready.</p></div><ul><li>Office & technician accounts</li><li>Shared live job board and dispatch calendar</li><li>Customer records and equipment history</li><li>Photos, checklists and commissioning records</li><li>Individual technician time tracking</li><li>PDF work orders, email invoices and data export</li><li>Stripe-hosted subscription management</li></ul></div>
  </section>
  <section class="wrap section faq" id="faq"><div class="section-head"><h2>Frequently asked questions</h2></div>
  <details><summary>Do technicians need to install software?</summary><p>No. CrewRelay runs in a web browser on desktops, tablets and phones. Internet access is required.</p></details>
  <details><summary>Who controls job assignments?</summary><p>Office staff create and schedule jobs and assign one technician per job. Other technicians can see the shared job board, while private customer information is restricted to authorized staff.</p></details>
  <details><summary>What happens after the trial?</summary><p>Start the monthly subscription to keep editing your work records. If access expires, existing records remain readable and office staff can export structured data.</p></details>
  <details><summary>Does CrewRelay include payroll, accounting or safety certification?</summary><p>No. Labour and commissioning records are documentation tools, not payroll, accounting or regulatory certification.</p></details>
- <details><summary>How do I manage my subscription?</summary><p>Sign in as office staff and open Billing. When Stripe is configured, you can manage payment methods and cancellation through Stripe’s hosted portal.</p></details>
+ <details><summary>How do I manage my subscription?</summary><p>Sign in as the company owner and open Billing. When Stripe is configured, you can manage payment methods and cancellation through Stripe’s hosted portal.</p></details>
  </section>
- <section class="cta"><div class="wrap"><h2>Get your whole crew on the same page.</h2><a class="btn primary large" href="/app.html?signup=1">Get started with CrewRelay →</a></div></section>
+ <section class="cta"><div class="wrap"><h2>Schedule your first job.</h2><a class="btn primary large" href="/app.html?signup=1">Get started with CrewRelay →</a></div></section>
  </main>
- <footer class="wrap footer"><a class="brand" href="/"><span class="mark">C<span>R</span></span>Crew<span>Relay</span></a><p>Field service management for HVAC companies.</p><a href="/app.html">Sign in</a><a href="/beta.html">Release & data information</a><span id="support"></span></footer>
+ <footer class="wrap footer"><a class="brand" href="/"><span class="mark">C<span>R</span></span>Crew<span>Relay</span></a><p>Field service management for HVAC companies.</p><a href="/app.html">Sign in</a><a href="/beta.html">Access and data information</a><span id="support"></span></footer>
  <script src="/marketing.js"></script>
 </body></html>

@@ -37,6 +37,8 @@ class InvoiceTests(unittest.TestCase):
   post(path,dict(draft,due='2020-02-01'),a,400)
   inv=post(path,draft,a)
   self.assertEqual(inv['total'],16387)
+  self.assertEqual(get(f'jobs/{j}').json()['invoice_summary']['status'],'Draft')
+  self.assertNotIn('invoice_summary',get(f'jobs/{j}',t).json())
   post(path,draft,a,409)
   get(path+'/pdf',t,403);get(path+'/pdf',b,404)
   self.assertTrue(get(path+'/pdf').content.startswith(b'%PDF'))
