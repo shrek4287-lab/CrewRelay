@@ -74,3 +74,32 @@ class Pilot(unittest.TestCase):
   self.assertEqual(self.get('invoices')[0]['id'],self.i)
   self.assertTrue(self.c.get(f'/api/ops/{self.i}/report',headers=self.a).content.startswith(b'%PDF'))
   with db() as c:self.assertIn(self.img,c.execute('SELECT signed_copy FROM job_reviews WHERE job=? AND decision=?',(self.i,'returned')).fetchone()[0])
+
+ def test_does_not_apply(self):
+  j=self.get()
+  self.assertEqual(len(j['tasks']),20)
+  ids=[t['id'] for t in j['tasks']]
+  self.work('In progress')
+  self.sign()
+  def complete(done,exceptions,status):
+   self.post(self.p+'/work',dict(version=self.get()['version'],status='Completed',notes='',done=done,exceptions=exceptions),self.b,status)
+  complete(ids[1:],{},400)
+  complete(ids[1:],{'90':'Does not apply'},400)
+  complete(ids[1:],{'0':'Does not apply'},200)
+  j=self.get()
+  self.assertTrue(j['tasks'][0]['skipped'])
+  self.assertFalse(j['tasks'][1]['skipped'])
+  self.assertEqual(self.get('jobs')[0]['progress'],100)
+  self.assertTrue(self.c.get(f'/api/ops/{self.i}/report',headers=self.a).content.startswith(b'%PDF'))
+
+ def test_generic_skip_undo(self):
+  n=self.post('jobs',dict(self.new,scheduled='',type='Service',checklist='service'),self.a)['id']
+  self.p='jobs/'+str(n)
+  tasks=self.get()['tasks']
+  key='task:'+str(tasks[0]['id'])
+  def change(ex):
+   self.post(self.p+'/work',dict(version=self.get()['version'],status='In progress',notes='',done=[],exceptions=ex),self.b)
+  change({key:'Does not apply'})
+  self.assertTrue(self.get()['tasks'][0]['skipped'])
+  change({})
+  self.assertFalse(self.get()['tasks'][0]['done'])

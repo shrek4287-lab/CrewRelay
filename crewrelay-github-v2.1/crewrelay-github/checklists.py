@@ -211,6 +211,15 @@ def appliance_spec(name,kind,checks):
     else:
         start+=[card('Warranty claim','Claim number and authorization|Failure description','Failed component and identification')]
         end.insert(0,card('Warranty outcome','Replacement part and claim disposition','Replacement label or documented disposition'))
+    if name=='Furnace' and kind=='Maintenance':
+        checks=gas+[rise,blower,inducer,volts]+static+[
+            card('Filter and blower wheel','Filter size, action and wheel condition','Filter and blower wheel before and after service'),
+            exchanger,burner,flame,
+            card('Venting and drainage','Combustion air, venting, trap and drain findings','Vent connections, terminations and condensate routing'),
+            combustion,
+            card('Heating and safety controls','Stages, safety controls and test reference','Control indications or test record')]
+        end=[card('Service and handoff','Work performed, final condition and follow-up','',
+                  'Review findings and outstanding work with the customer')]
     groups=start+checks+end
     spec=template(name+' '+kind.lower(),kind,[(title,[task]) for title,fields,photo,task in groups],
                   [f for _,fields,_,_ in groups for f in fields])

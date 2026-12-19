@@ -127,11 +127,15 @@ def report(i:int,r:Request):
  section('Customer and appointment',[customer['name'],customer['address'],f'Appointment: {j["scheduled"] or "Not scheduled"}',f'Technician: {technician["name"] if technician else "Not assigned"}'])
  section('Work instructions and notes',[j['instructions'] or 'No instructions',j['notes'] or 'No notes'])
  table('Equipment',['Manufacturer','Model','Serial'],[[e['manufacturer'],e['model'],e['serial']] for e in equipment],[170,170,170])
- section(j['checklist_name'] or 'Checklist',[('Complete — ' if t['done'] else 'Pending — ')+(t['phase']+' · ' if t['phase'] else '')+t['label'] for t in tasks])
  import json
- from app import reading_sections
+ from app import reading_sections,checklist_keys
  exceptions=json.loads(j['exceptions'])
- if exceptions:section('Not applicable',[g['title']+' — '+exceptions[str(n)] for n,g in enumerate(reading_sections(j)) if str(n) in exceptions])
+ def task_line(t,key):
+  state='Does not apply' if key in exceptions else ('Complete' if t['done'] else 'Pending')
+  return state+' — '+(t['phase']+' · ' if t['phase'] else '')+t['label']
+ section(j['checklist_name'] or 'Checklist',[task_line(t,k) for t,k in zip(tasks,checklist_keys(j,tasks))])
+ reasons=[g['title']+' — '+exceptions[str(n)] for n,g in enumerate(reading_sections(j)) if str(n) in exceptions and exceptions[str(n)]!='Does not apply']
+ if reasons:section('Not applicable',reasons)
  section('Visit findings' if j['checklist_name'] and j['type']!='Installation' else 'Commissioning readings',[x['created']+' UTC: '+x['body'] for x in readings])
  table('Materials',['Part','Required','Used'],[[x['name'],x['quantity'],x['used']] for x in parts],[330,90,90])
  section('Equipment history',[f'{x["serial"]}: {x["event"]} | Warranty: {x["warranty"]}' for x in history])

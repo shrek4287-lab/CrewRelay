@@ -192,3 +192,16 @@ form{scroll-margin-top:20px}
 .reading-nav small{width:100%;color:#32597d}
 .reading-nav button:disabled{display:none}
 .reading-card{scroll-margin-top:105px}
+#work .reading-card summary{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:9px 10px}
+#work .reading-card summary>span{flex:1 1 105px;line-height:1.3}
+#work .reading-card summary>small{float:none;font-size:12px}
+#work .reading-card summary>span:before{content:'▸ ';color:#365d84}
+#work .reading-card[open] summary>span:before{content:'▾ '}
+#work .reading-card.done-card summary>span:before{content:'✓ ';color:#096d55}
+#work .skip-line{display:flex;justify-content:flex-end;margin-left:auto;align-items:center}
+#work .skip-line .skip-action{min-height:44px;width:auto;padding:7px 9px;margin:0;background:white;color:#244968;border:1px solid #b5cbdf;border-radius:9px;font-size:13px;font-weight:600}
+#work .skip-line .skip-action[aria-pressed=true],#work .na-state{color:#674400;border-color:#c6923a;background:#fff2d8}
+#work .skipped-card summary{background:#f4f4f4;color:#555}
+#work .skipped-task input{display:none!important}#work .skipped-task{color:#6b7280!important}
+#work .skip-line [hidden]{display:none!important}
+#work .na-state{padding:6px;border-radius:7px}

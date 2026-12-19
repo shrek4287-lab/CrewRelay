@@ -181,6 +181,11 @@ def save_readings(c,u,j,values):
     key=c.execute('INSERT INTO equipment(job,manufacturer,model,serial) VALUES(?,?,?,?)',(j['id'],*plate)).lastrowid
     c.execute('UPDATE jobs SET plate_id=? WHERE id=?',(str(key),j['id']))
 
+def checklist_keys(j,tasks):
+ groups=reading_sections(j)
+ paired=len(groups)==len(tasks) and all(g['title']==t['phase'] for g,t in zip(groups,tasks))
+ return [str(n) if paired else 'task:'+str(t['id']) for n,t in enumerate(tasks)]
+
 class Work(BaseModel):
  actor:int|None=None
  sync_id:str=Field(default='',max_length=80)
@@ -362,7 +367,11 @@ def detail(i:int,r:Request):
   d['reading_sections']=reading_sections(j) if own else []
   d['reading_values']=json.loads(j['reading_values']) if own else {}
   d['reading_fields']=json.loads(d['reading_fields'])
-  d['tasks']=rows(c,'SELECT * FROM tasks WHERE job=? ORDER BY id',(i,)); d['equipment']=rows(c,'SELECT * FROM equipment WHERE job=?',(i,)) if own else []; d['attachments']=rows(c,'SELECT id,name,mime,shared,created_at,office_note,section_key FROM attachments WHERE job=?'+('' if own else " AND mime LIKE 'image/%' AND shared=1"),(i,)); return d
+  d['tasks']=rows(c,'SELECT * FROM tasks WHERE job=? ORDER BY id',(i,))
+  for task,key in zip(d['tasks'],checklist_keys(j,d['tasks'])):
+   task['skipped']=key in d['exceptions']
+   if task['skipped']:task['done']=1
+  d['equipment']=rows(c,'SELECT * FROM equipment WHERE job=?',(i,)) if own else []; d['attachments']=rows(c,'SELECT id,name,mime,shared,created_at,office_note,section_key FROM attachments WHERE job=?'+('' if own else " AND mime LIKE 'image/%' AND shared=1"),(i,)); return d
 @app.post('/api/jobs/{i}/dispatch')
 def dispatch(i:int,v:Dispatch,r:Request):
  with db() as c:
@@ -398,17 +407,20 @@ def work(i:int,v:Work,r:Request):
    c.execute("INSERT INTO job_reviews(job,uid,decision,reason,version) VALUES(?,?,'approved',?,?)",(i,u['id'],v.review.strip(),v.version))
    audit(c,u,i,'Office review approved')
    c.execute("UPDATE jobs SET status='Closed',version=version+1 WHERE id=?",(i,)); audit(c,u,i,'Closed'); return {'ok':True}
-  tasks=rows(c,'SELECT id FROM tasks WHERE job=?',(i,)); ids={t['id'] for t in tasks}
+  tasks=rows(c,'SELECT id,phase FROM tasks WHERE job=? ORDER BY id',(i,)); ids={t['id'] for t in tasks}
   if not set(v.done)<=ids: fail(400,'Invalid checklist')
   if v.status in ('Completed','Cancelled') and c.execute('SELECT 1 FROM labor WHERE job=? AND departure IS NULL',(i,)).fetchone(): fail(409,'Close any open time entries first')
-  if v.status=='Completed' and (set(v.done)!=ids or not j['signature']): fail(400,'Checklist and signature required')
+  keys=checklist_keys(j,tasks)
+  exceptions=json.loads(j['exceptions']) if v.exceptions is None else v.exceptions
+  valid=set(keys)|{str(n) for n in range(len(reading_sections(j)))}
+  if any(k not in valid or not reason.strip() or len(reason)>240 for k,reason in exceptions.items()):fail(400,'Invalid checklist exception')
+  resolved=set(v.done)|{t['id'] for t,k in zip(tasks,keys) if k in exceptions}
+  if v.status=='Completed' and (resolved!=ids or not j['signature']): fail(400,'Checklist and signature required')
   if v.status=='Completed':c.execute("UPDATE jobs SET correction='' WHERE id=?",(i,))
   if v.exceptions is not None:
-   groups=reading_sections(j)
-   if any(k not in {str(n) for n in range(len(groups))} or not 3<=len(reason.strip())<=240 for k,reason in v.exceptions.items()):fail(400,'Give a reason for each not applicable section (3 to 240 characters)')
    c.execute('UPDATE jobs SET exceptions=? WHERE id=?',(json.dumps(v.exceptions),i))
   if v.readings:save_readings(c,u,j,v.readings)
-  for t in ids: c.execute('UPDATE tasks SET done=? WHERE id=?',(int(t in v.done),t))
+  for t in ids: c.execute('UPDATE tasks SET done=? WHERE id=?',(int(t in resolved),t))
   c.execute('UPDATE jobs SET status=?,notes=?,version=version+1 WHERE id=?',(v.status,v.notes,i)); audit(c,u,i,'Work updated: '+v.status)
   receipt(c,u,i,'work',v.sync_id,{'ok':True})
  return {'ok':True}

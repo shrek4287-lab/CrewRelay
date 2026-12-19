@@ -106,9 +106,7 @@ const FieldStore=(()=>{
     for(const el of f.querySelectorAll('[name=done]'))el.checked=d.done.includes(+el.value);
     for(const el of f.querySelectorAll('[data-reading]'))el.value=d.readings[el.dataset.reading]||'';
     for(const el of f.querySelectorAll('[data-reason]')){
-      const skip=el.closest('.reading-body').querySelector('[data-skip]');
-      skip.checked=Object.prototype.hasOwnProperty.call(d.exceptions,el.dataset.reason);
-      el.hidden=el.disabled=!skip.checked;el.required=skip.checked;el.value=d.exceptions[el.dataset.reason]||'';
+      el.restoreSkip?.(Object.prototype.hasOwnProperty.call(d.exceptions,el.dataset.reason),d.exceptions[el.dataset.reason]);
     }
     f.previousElementSibling?.refresh?.();
     f.dataset.dirty='1';f.closest('.tech-guide')?.updateDock();

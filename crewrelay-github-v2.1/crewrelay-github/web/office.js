@@ -91,7 +91,7 @@ function officeJob(j,o,ops,prior,refresh,prevY){
   <div class="office-metrics">
     ${metric('Assigned technician',tech?.name||(j.tech?'Check team access':'Unassigned'),tech?.disabled?'Account disabled':clock?'Clocked in · '+officeWhen(clock.arrival,true):tech?(o.labor.some(l=>l.uid===j.tech)?'Clocked out':'No time logged'):'')}
     ${metric('Appointment',officeWhen(j.scheduled),j.scheduled_end?'Planned finish · '+officeWhen(j.scheduled_end):'')}
-    <div><small>Checklist · ${pct}%</small><b>${tasks} of ${j.tasks.length} complete</b><progress max="100" value="${pct}"></progress></div>
+    <div><small>Checklist · ${pct}%</small><b>${tasks-j.tasks.filter(t=>t.skipped).length} done · ${j.tasks.filter(t=>t.skipped).length} N/A · ${j.tasks.length-tasks} left</b><progress max="100" value="${pct}"></progress></div>
     ${metric('Documentation',images.length+' photos',j.signature?'Signed by '+j.signer:'Signature pending')}
   </div>
   <div class="quick-customer"><div><small>Customer</small><b>${esc(customer.name)}</b>

@@ -303,7 +303,7 @@ function technicianGuide(j,o,ops,saved,refresh,prevY){
   ops.remove();
   const check=document.createElement('section');check.className='handoff';
   check.innerHTML=`<h2>${final?esc(j.status):'Ready to finish?'}</h2>
-    <p>${plan.left?plan.left+' checklist items left':'✓ Checklist complete'}</p>
+    <p>${plan.left?plan.left+' checklist items left':'Checklist resolved · '+j.tasks.filter(t=>t.skipped).length+' not applicable'}</p>
     <p>${j.signature?'✓ Signed by '+esc(j.signer):'Customer signature missing'}</p>
     <p>${plan.active.length?'Still clocked in · '+plan.active.map(x=>esc(x.name)).join(', '):'Clocked out'}</p>
     ${!plan.hoursLogged?'<small>No time recorded for you on this job.</small>':''}
@@ -479,7 +479,7 @@ function readingCards(j,edit){
   if(!groups.length)return checklistItems(j.tasks,edit);
   const paired=groups.length===j.tasks.length&&groups.every((g,n)=>g.title===j.tasks[n].phase);
   const first=paired?j.tasks.findIndex(t=>!t.done):0;
-  const hint=edit?'<p class="muted">Photos upload automatically. Check the sync status before leaving. Tap Save work for readings and checkmarks. Note any skipped checks and why in Work notes.</p>':'';
+  const hint=edit?'<p class="muted">Photos upload automatically. Check the sync status before leaving. Tap Save work for readings and checkmarks. Tap Does not apply to skip an irrelevant item.</p>':'';
   return (paired?'':checklistItems(j.tasks,edit))+hint+groups.map((g,n)=>{
     const images=j.attachments.filter(a=>a.section_key===String(n));
     const task=paired?j.tasks[n]:null;
@@ -488,7 +488,7 @@ function readingCards(j,edit){
       '<p>'+esc(label)+' · <strong>'+esc(j.reading_values[label]||'Not recorded')+'</strong></p>').join('');
     const check=task?checklistItems([{...task,phase:''}],edit):'';
     const controls=edit?'<div class="shot-actions"><button type="button" data-shot="camera">Take photo</button><button type="button" class="secondary" data-shot="library">Choose photos</button></div><small role="status">Private · JPEG or PNG · 10 MB each</small>':'';
-    return '<details class="reading-card" data-section="'+n+'" '+(n===first?'open':'')+'><summary><span>'+esc(g.title)+'</span> <small>'+ (task?.done?'✓ · ':'')+'<span data-count>'+images.length+'</span> 📷</small></summary><div class="reading-body">'+(g.photo?'<p class="photo-tip"><strong>Photo</strong> · '+esc(g.photo)+'</p>':g.photo===''?'<p class="muted">Optional photo</p>':'')+fields+
+    return '<details class="reading-card" data-section="'+n+'" '+(n===first?'open':'')+'><summary><span>'+esc(g.title)+'</span> <small>'+ (task?.done&&!task.skipped?'✓ · ':'')+'<span data-count>'+images.length+'</span> 📷</small></summary><div class="reading-body">'+(g.photo?'<p class="photo-tip"><strong>Photo</strong> · '+esc(g.photo)+'</p>':g.photo===''?'<p class="muted">Optional photo</p>':'')+fields+
       '<div class="reading-images">'+images.map(a=>readingImage(a.id,g.title)).join('')+'</div>'+controls+check+'</div></details>';
   }).join('');
 }

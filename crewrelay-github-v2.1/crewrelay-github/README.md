@@ -1,4 +1,8 @@
-# CrewRelay HVAC — GitHub hosting edition v3.4
+# CrewRelay HVAC — GitHub hosting edition v3.5
+
+## v3.5 quick checklists
+
+See [UPGRADE-v3.5.md](UPGRADE-v3.5.md) for one-tap skips and furnace maintenance changes.
 
 ## v3.4 appliance checklists
 

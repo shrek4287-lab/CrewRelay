@@ -61,25 +61,72 @@ function officeReview(j,o,add,show){
   }
   return box;
 }
+function installSkip(work,card,done,key,reason,title,editable){
+  const label=done?.closest('label');
+  const holder=document.createElement('div');holder.className='skip-line';
+  if(card)card.querySelector('summary').append(holder);
+  else label.after(holder);
+  if(!editable){
+    if(reason){
+      holder.textContent='Does not apply'+(reason==='Does not apply'?'':' · '+reason);
+      holder.classList.add('na-state');
+      if(label){label.querySelector('input').checked=false;label.classList.add('skipped-task')}
+    }
+    return;
+  }
+  const skip=document.createElement('input'),value=document.createElement('input');
+  skip.type='checkbox';skip.hidden=true;skip.dataset.skip='';skip.checked=!!reason;
+  value.type='hidden';value.dataset.reason=key;value.value=reason||'Does not apply';
+  const b=document.createElement('button');b.type='button';b.className='skip-action';
+  holder.append(skip,value,b);
+  const paint=()=>{
+    const off=skip.checked;
+    value.disabled=!off;
+    b.textContent=off?'N/A · Undo':'Does not apply';
+    b.setAttribute('aria-pressed',String(off));
+    b.setAttribute('aria-label',(off?'Undo does not apply for ':'Does not apply to ')+title);
+    if(done){
+      if(off)done.checked=true;
+      label.classList.toggle('skipped-task',off);
+    }
+    if(card){
+      card.classList.toggle('skipped-card',off);
+      const body=card.querySelector('.reading-body');
+      body.hidden=off;
+      if(off)card.open=false;
+      const small=card.querySelector('summary small');
+      if(small?.firstChild?.nodeType===3)small.firstChild.textContent='';
+      card.classList.toggle('done-card',!!done?.checked&&!off);
+    }
+  };
+  value.restoreSkip=(active,text)=>{
+    skip.checked=active;value.value=text||'Does not apply';paint();
+  };
+  b.onclick=e=>{
+    e.preventDefault();e.stopPropagation();
+    skip.checked=!skip.checked;
+    if(done)done.checked=skip.checked;
+    paint();
+    if(card&&!skip.checked)card.open=true;
+    skip.dispatchEvent(new Event('input',{bubbles:true}));
+    skip.dispatchEvent(new Event('change',{bubbles:true}));
+    work.closest('.tech-guide')?.updateDock();
+  };
+  if(done)done.addEventListener('change',paint);
+  paint();
+}
 function prepareSections(j){
   const work=$('#work');
+  for(const done of work.querySelectorAll('[name=done]')){
+    if(done.closest('.reading-card'))continue;
+    const k='task:'+done.value;
+    installSkip(work,null,done,k,j.exceptions[k],done.parentElement.textContent,!done.disabled);
+  }
   for(const card of work.querySelectorAll('.reading-card')){
-    const k=card.dataset.section,reason=j.exceptions[k]||'',inside=card.querySelector('.reading-body');
-    if(!card.querySelector('[data-reading]')){
-      if(reason)inside.insertAdjacentHTML('afterbegin','<p>N/A · '+esc(reason)+'</p>');
-      continue;
-    }
-    const label=document.createElement('label');
-    label.innerHTML='<input type="checkbox" data-skip '+(reason?'checked':'')+'> Not applicable';
-    const input=document.createElement('input');
-    input.type='text';input.placeholder='Why does this section not apply?';input.maxLength=240;input.minLength=3;input.value=reason;input.setAttribute('aria-label','Reason for skipping '+j.reading_sections[k].title);
-    inside.prepend(label,input);
-    const check=label.firstChild;
-    const toggle=()=>{
-      input.hidden=input.disabled=!check.checked;input.required=check.checked;
-      if(check.checked)input.focus();
-    };
-    check.onchange=toggle;input.hidden=input.disabled=!reason;input.required=!!reason;input.dataset.reason=k;
+    const k=card.dataset.section,reason=j.exceptions[k]||'';
+    const editable=!!card.querySelector('[data-reading]');
+    installSkip(work,card,card.querySelector('[name=done]'),k,reason,j.reading_sections[k].title,editable);
+    if(!editable)continue;
     const find=key=>card.querySelector('[data-reading="'+key+'"]');
     const supply=find('Supply air (°F)'),ret=find('Return air (°F)'),rise=find('Temperature rise (°F)');
     if(supply&&ret&&rise){
