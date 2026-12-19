@@ -4,23 +4,29 @@ let syncStop=null;
 const finished=s=>['Completed','Closed','Cancelled'].includes(s);
 function myJobs(all){
   const today=new Date().toLocaleDateString('sv-SE');
-  const jobs=all.filter(j=>j.tech===me.id||String(j.helper_ids||'').split(',').includes(String(me.id)));
+  const jobs=all.filter(j=>j.tech===me.id);
+  const oldShifts=all.filter(j=>j.tech!==me.id&&j.my_open_clock);
   const upcoming=j=>!finished(j.status);
   const isToday=j=>upcoming(j)&&j.scheduled?.slice(0,10)===today;
-  const group=j=>finished(j.status)?'History':['On site','In progress','En route'].includes(j.status)?'Underway':j.status==='On hold'?'On hold':isToday(j)?'Today':!j.scheduled?'Unscheduled':j.scheduled.slice(0,10)<today?'Past due':'Upcoming';
-  const rank=j=>['Underway','Today','Past due','On hold','Upcoming','Unscheduled','History'].indexOf(group(j));
+  const group=j=>j.my_open_clock?'Clocked in':finished(j.status)?'History':['On site','In progress','En route'].includes(j.status)?'Underway':j.status==='On hold'?'On hold':isToday(j)?'Today':!j.scheduled?'Unscheduled':j.scheduled.slice(0,10)<today?'Past due':'Upcoming';
+  const rank=j=>['Clocked in','Underway','Today','Past due','On hold','Upcoming','Unscheduled','History'].indexOf(group(j));
   jobs.sort((a,b)=>rank(a)-rank(b)||(finished(a.status)?-1:1)*(a.scheduled||'').localeCompare(b.scheduled||''));
   const tabs={Open:upcoming,Today:isToday,History:j=>finished(j.status),All:()=>true};
   const selected=jobs.filter(tabs[filter]||tabs.Open);
   const sections=[...new Set(selected.map(group))];
   main.innerHTML=`<div class="row"><h1>My jobs</h1><span class="muted">${esc(new Date().toLocaleDateString(undefined,{weekday:'long',month:'short',day:'numeric'}))}</span></div>
+  ${oldShifts.map(j=>`<section><p>You have an open time entry on job #${Number(j.id)}. This job is no longer assigned to you.</p><button data-end-shift="${Number(j.id)}">Clock out</button></section>`).join('')}
   <div class="job-tabs">${Object.entries(tabs).map(([name,test])=>`<button type="button" class="${filter===name?'':'secondary'}" aria-pressed="${filter===name}" data-scope="${name}">${name} · ${jobs.filter(test).length}</button>`).join('')}</div>
   ${sections.map(name=>`<h2 class="queue-group">${name}</h2><div class="grid crew-queue">${selected.filter(j=>group(j)===name).map(j=>`<article class="card">
-  <div class="row"><small>JOB-${j.id} · ${j.tech===me.id?'Lead':'Helper'}</small><span class="pill">${esc(j.status)}</span></div>
+  <div class="row"><small>JOB-${j.id}</small><span class="pill">${esc(j.status)}</span></div>
   <h2>${esc(j.title)}</h2><strong>${esc(j.customer_name)}</strong>
-  <p>${esc(prettyDate(j.scheduled))}</p><div class="job-meta"><span>${esc(j.type)}</span><span>${esc(j.priority)} priority</span><span>${j.photo_count} photos</span>${j.office_photos?`<b class="ref-label">${Number(j.office_photos)} from office</b>`:''}</div>
+  <p>${esc(prettyDate(j.scheduled))}</p><div class="job-meta"><span>${esc(j.checklist_name||j.type)}</span><span>${esc(j.priority)} priority</span><span>${j.photo_count} photos</span>${j.office_photos?`<b class="ref-label">${Number(j.office_photos)} from office</b>`:''}</div>
   ${j.address?`<a class="queue-address" href="${esc(mapLinks(j.address).directions)}" target="_blank" rel="noopener noreferrer" title="Get directions in Google Maps">${esc(j.address)} ↗</a>`:''}
-  <div class="bar"><i style="width:${Number(j.progress)}%"></i></div><div class="row"><small>${j.progress}% checklist</small><button data-job="${j.id}">${group(j)==='Underway'?'Continue job':finished(j.status)?'Review job':'View job'}</button></div></article>`).join('')}</div>`).join('')||'<section>No jobs in this view. Your office assigns your work.</section>'}`;
+  <div class="bar"><i style="width:${Number(j.progress)}%"></i></div><div class="row"><small>${j.progress}% checklist</small><button data-job="${j.id}">${j.my_open_clock||group(j)==='Underway'?'Continue job':finished(j.status)?'Review job':'View job'}</button></div></article>`).join('')}</div>`).join('')||'<section>No jobs in this view. Your office assigns your work.</section>'}`;
+  main.querySelectorAll('[data-end-shift]').forEach(b=>b.onclick=safe(async()=>{
+    if(!confirm('Clock out of job #'+b.dataset.endShift+' now?'))return;
+    await api('/ops/'+b.dataset.endShift+'/clock/out',{});await board();
+  }));
   main.querySelectorAll('[data-scope]').forEach(b=>b.onclick=safe(()=>{filter=b.dataset.scope;return board()}));
   main.querySelectorAll('[data-job]').forEach(b=>b.onclick=safe(()=>detail(+b.dataset.job)));
 }
@@ -69,7 +75,7 @@ function installFieldTools(j,o){
       if(next[0]==='Completed'){
         if(work.querySelector('input[name=done]:not(:checked)')){jump(work);return toast('Finish the checklist before completing this job.')}
         if(!j.signature){jump($('#sign'));return toast('Save the checklist and collect the customer signature first.')}
-        if(o.labor.some(l=>!l.departure))return toast('All crew members must clock out first.');
+        if(o.labor.some(l=>!l.departure))return toast('Close any open time entries first.');
         if(!confirm('Complete this job and send it to the office for review?'))return;
       }
       if(work.dataset.pending)return;
@@ -148,7 +154,7 @@ function beginSync(){
 // Office photos are private job attachments. An empty caption still marks a reference.
 function photoPicker(){
   return `<fieldset class="ref-picker"><legend>Office jobsite photos</legend>
-    <small>For the assigned crew only. JPEG or PNG, up to 10 MB each. Excluded from customer PDFs.</small>
+    <small>For the assigned technician only. JPEG or PNG, up to 10 MB each. Excluded from customer PDFs.</small>
     <label>Add photos<input type="file" accept="image/jpeg,image/png" multiple></label>
     <div class="ref-list"></div><output aria-live="polite"></output></fieldset>`;
 }
@@ -207,7 +213,7 @@ function showOfficePhotos(j,canAdd){
   }
 }
 
-// Job status is shared. Time entries belong to each crew member.
+// Time entries stay with the original technician.
 function fieldPlan(j,o,uid){
   const active=o.labor.filter(x=>!x.departure),mine=active.some(x=>x.uid===uid);
   const hoursLogged=o.labor.some(x=>x.uid===uid);
@@ -243,6 +249,7 @@ function technicianGuide(j,o,ops,saved,refresh,prevY){
       const on=b.dataset.key===key;
       b.setAttribute('aria-pressed',String(on));panels[b.dataset.key].hidden=!on;
     }
+    if(host.updateDock)host.updateDock();
     if(scroll)bar.scrollIntoView({block:'start'});
   }
   function button(parent,label,handler,secondary=false){
@@ -251,7 +258,7 @@ function technicianGuide(j,o,ops,saved,refresh,prevY){
     b.onclick=safe(handler);parent.append(b);return b;
   }
   for(const key of tabs){
-    const b=button(bar,key,()=>show(key));b.dataset.key=key;b.setAttribute('aria-controls','pane-'+key);
+    const b=button(bar,key==='Crew'?'Updates':key,()=>show(key));b.dataset.key=key;b.setAttribute('aria-controls','pane-'+key);
   }
   const tool=key=>main.querySelector('[data-tool="'+key+'"]');
   const brief=tool('Brief'),office=main.querySelector('.office-photos');
@@ -284,10 +291,10 @@ function technicianGuide(j,o,ops,saved,refresh,prevY){
   const part=groups.Readings?.querySelector('#part'),asset=groups.Readings?.querySelector('#asset'),comment=groups.Readings?.querySelector('#comment');
   fold(panels.Work,'equipment','Equipment & service history',tool('Equipment'),groups.History,asset);
   fold(panels.Work,'parts','Materials · '+o.parts.length,groups.Parts,part);
-  if(groups.Readings)fold(panels.Work,'readings','Commissioning readings',groups.Readings);
-  const crew=document.createElement('section');crew.innerHTML='<h2>Crew updates</h2>';
+  if(groups.Readings)fold(panels.Work,'readings',readingsTitle(j),groups.Readings);
+  const crew=document.createElement('section');crew.innerHTML='<h2>Job updates</h2>';
   if(comment)crew.append(comment);
-  crew.append(groups.Records,groups.Helpers);panels.Crew.append(crew);
+  crew.append(groups.Records);panels.Crew.append(crew);
   fold(panels.Crew,'timeline','Job timeline',groups.Timeline);
   const report=groups.Time.querySelector('#report');
   for(const b of groups.Time.querySelectorAll('#clockin,#clockout'))b.remove();
@@ -296,11 +303,11 @@ function technicianGuide(j,o,ops,saved,refresh,prevY){
   check.innerHTML=`<h2>${final?esc(j.status):'Ready to finish?'}</h2>
     <p>${plan.left?plan.left+' checklist items left':'✓ Checklist complete'}</p>
     <p>${j.signature?'✓ Signed by '+esc(j.signer):'Customer signature missing'}</p>
-    <p>${plan.active.length?'Still clocked in · '+plan.active.map(x=>esc(x.name)).join(', '):'No active crew clocks'}</p>
+    <p>${plan.active.length?'Still clocked in · '+plan.active.map(x=>esc(x.name)).join(', '):'Clocked out'}</p>
     ${!plan.hoursLogged?'<small>No time recorded for you on this job.</small>':''}
     ${!final&&j.status!=='In progress'?'<p>Start or resume work before completing this job.</p>':''}`;
   panels.Finish.append(check,sign);
-  fold(panels.Finish,'time','Crew time entries',groups.Time);
+  fold(panels.Finish,'time','Time entries',groups.Time);
   if(report)check.append(report);
   if(final&&j.notes){const text=document.createElement('p');text.textContent=j.notes;tool('Work').append(text)}
   if(!final){
@@ -322,14 +329,17 @@ function technicianGuide(j,o,ops,saved,refresh,prevY){
         if(clock)await api('/ops/'+j.id+'/clock/'+clock,{});
         else await api('/jobs/'+j.id+'/work',{status,version:j.version,notes:j.notes||'',done:j.tasks.filter(x=>x.done).map(x=>x.id)});
         if(view==='detail'&&currentJob===j.id)await detail(j.id);
-        toast(clock?'Clocked '+clock:status==='Completed'?'Completed · sent to office':status);
+        toast(clock==='start'?'Clocked in · work started':clock?'Clocked '+clock:status==='Completed'?'Completed · sent to office':status);
       }finally{delete host.dataset.saving;controls.forEach(x=>x.disabled=false)}
     };
     const hint=document.createElement('p');actions.append(hint);
     hint.textContent=plan.next?.[2]||(plan.left?plan.left+' checklist items left. Save your work as you go.':'Review your photos and collect the customer signature.');
-    if(plan.next)button(actions,plan.next[0],()=>setAction(plan.next[1]));
+    if(j.status==='On site'&&!plan.mine&&!plan.hoursLogged){
+      hint.textContent='Start your shift and mark this job in progress together.';
+      button(actions,'Clock in & start work',()=>setAction(null,'start'));
+    }else if(plan.next)button(actions,plan.next[0],()=>setAction(plan.next[1]));
     else if(j.status==='In progress')button(actions,plan.left?'Open checklist':'Review & finish',()=>show(plan.left?'Work':'Finish'));
-    button(actions,plan.mine?'Clock out':'Clock in',()=>setAction(null,plan.mine?'out':'in'),true);
+    if(j.status!=='On site'||plan.mine||plan.hoursLogged)button(actions,plan.mine?'Clock out':'Clock in',()=>setAction(null,plan.mine?'out':'in'),true);
     if(plan.left)button(check,'Return to checklist',()=>show('Work'),true);
     if(plan.mine)button(check,'Clock out',()=>setAction(null,'out'),true);
     if(!plan.blocked)button(check,'Complete job',()=>setAction('Completed'));
@@ -349,8 +359,105 @@ function technicianGuide(j,o,ops,saved,refresh,prevY){
     const tag=document.createElement('small');tag.className='clock-state';
     tag.textContent=plan.mine?'● Clocked in':'○ Clocked out';
     actions.append(tag);
+    installPhoneTools(host,panels,actions,check,show,button,j,plan);
   }
   show(tabs.includes(key)?key:'Brief',false);
   if(!saved||stageChanged)window.scrollTo(0,0);
   else if(refresh)window.scrollTo(0,prevY);
+}
+
+function installPhoneTools(host,panels,actions,check,show,button,j,plan){
+  const upload=panels.Photos.querySelector('#upload'),work=panels.Work.querySelector('#work');
+  const file=upload.elements.file;
+  const camera=document.createElement('input');
+  camera.type='file';camera.name='camera';camera.accept='image/jpeg,image/png';camera.setAttribute('capture','environment');camera.hidden=true;
+  const previews=document.createElement('div');previews.className='shot-preview';
+  const take=button(upload,'Take photo',()=>{if(!camera.files.length||confirm('Replace this unsaved photo?'))camera.click()},true);
+  upload.prepend(take,camera);file.after(previews);
+  const files=()=>[...file.files,...camera.files];
+  function preview(){
+    previews.textContent='';file.required=!camera.files.length;
+    for(const item of files()){
+      const itemBox=document.createElement('div');
+      if(['image/jpeg','image/png'].includes(item.type)){
+        const image=document.createElement('img'),url=URL.createObjectURL(item);
+        image.alt=item.name;image.onload=image.onerror=()=>URL.revokeObjectURL(url);image.src=url;
+        itemBox.append(image);
+      }
+      itemBox.append(document.createTextNode(item.name));previews.append(itemBox);
+    }
+    if(files().length)button(previews,'Clear selection',()=>{
+      camera.value='';file.value='';preview();
+      if(!upload.elements.share.checked)delete upload.dataset.dirty;
+      host.updateDock();
+    },true);
+    host.updateDock();
+  }
+  camera.onchange=file.onchange=preview;
+  const dock=document.createElement('div');dock.className='field-dock';host.append(dock);
+  const caption=document.createElement('small');dock.append(caption);
+  let run;
+  const shortcut=button(dock,'',()=>run());
+  const gotoForm=f=>{
+    show(f.closest('.guide-panel').id.slice(5),false);
+    const fold=f.closest('details');if(fold)fold.open=true;
+    f.scrollIntoView({block:'center'});
+  };
+  host.updateDock=()=>{
+    const key=host.dataset.pane,active=panels[key];
+    if(!active)return;
+    const dirty=draftForms(),f=dirty.find(el=>active.contains(el))||dirty[0];
+    const checked=work.querySelectorAll('[name=done]:checked').length;
+    caption.textContent=checked+' / '+j.tasks.length+' tasks · '+(plan.mine?'Clocked in':'Clocked out');
+    const action=(text,handler)=>{shortcut.textContent=text;run=handler};
+    const finish=check.querySelector('button:not(.secondary)');
+    if(f){
+      caption.textContent=f.dataset.pending?'Saving…':'Unsaved · '+(f===work?checked+' / '+j.tasks.length+' tasks':f.closest('.guide-panel').id.slice(5));
+      if(!active.contains(f)||f.closest('details:not([open])'))return action('Review edits',()=>gotoForm(f));
+      const submit=f.querySelector('button:not([type]),button[type=submit]');
+      return action(submit?.textContent||'Save',()=>{if(!f.dataset.pending)f.requestSubmit()});
+    }
+    if(key==='Photos')return action('Take photo',()=>take.click());
+    if(plan.next){
+      const primary=actions.querySelector('button');
+      return action(primary.textContent,()=>primary.click());
+    }
+    if(plan.left)return action('Checklist',()=>gotoForm(work));
+    if(key!=='Finish')return action('Review & finish',()=>show('Finish'));
+    if(!j.signature)return action('Get signature',()=>gotoForm(panels.Finish.querySelector('#sign')));
+    if(plan.mine)return action('Clock out',()=>actions.querySelector('button.secondary').click());
+    if(finish)return action('Complete job',()=>finish.click());
+    action('Review time',()=>{const time=panels.Finish.querySelector('details');time.open=true;time.scrollIntoView()});
+  };
+  for(const event of ['input','change','pointerdown','toggle']){
+    host.addEventListener(event,e=>{
+      if(event!=='pointerdown'||e.target.tagName==='CANVAS')queueMicrotask(host.updateDock);
+    },true);
+  }
+}
+
+function checklistPreview(form,catalog){
+  const kind=form.elements.type,choice=form.elements.checklist,preview=form.querySelector('.check-preview');
+  function render(){
+    const spec=catalog[choice.value];
+    preview.innerHTML=`<summary>Preview · ${spec.tasks.length} tasks</summary>`+
+      spec.tasks.map((task,i)=>`${spec.tasks[i-1]?.phase!==task.phase?`<h3>${esc(task.phase)}</h3>`:''}<p>${i+1}. ${esc(task.label)}</p>`).join('')+
+      `<p class="muted">Record as applicable · ${spec.fields.map(esc).join(' · ')}</p>`;
+  }
+  function options(){
+    choice.innerHTML=Object.entries(catalog).filter(([,s])=>s.kind===kind.value)
+      .map(([k,s])=>`<option value="${esc(k)}">${esc(s.name)}</option>`).join('');
+    render();
+  }
+  kind.addEventListener('change',options);
+  choice.addEventListener('change',render);options();
+}
+function checklistItems(tasks,editable){
+  return tasks.map((task,i)=>{
+    const heading=task.phase&&tasks[i-1]?.phase!==task.phase?`<h3 class="task-phase">${esc(task.phase)}</h3>`:'';
+    return heading+`<label><input type="checkbox" name="done" value="${task.id}" ${task.done?'checked':''} ${editable?'':'disabled'}>${esc(task.label)}</label>`;
+  }).join('');
+}
+function readingsTitle(j){
+  return ['Service','Maintenance','Warranty'].includes(j.type)&&j.checklist_name?'Visit findings':'Commissioning readings';
 }

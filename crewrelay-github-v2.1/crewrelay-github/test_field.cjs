@@ -6,7 +6,7 @@ vm.runInContext(source,context);
 const sample=(id,status,tech,helper_ids='')=>({id,status,tech,helper_ids,title:'Fixture '+id,scheduled:'2026-12-18',address:'Example Road'});
 const jobs=[sample(1,'Assigned',7),sample(2,'Assigned',9,'17,7'),sample(3,'Assigned',8,'17'),sample(4,'Closed',7)];
 context.myJobs(jobs);
-assert.match(main.innerHTML,/Fixture 1/);assert.match(main.innerHTML,/Fixture 2/);assert.doesNotMatch(main.innerHTML,/Fixture [34]/);
+assert.match(main.innerHTML,/Fixture 1/);assert.doesNotMatch(main.innerHTML,/Fixture 2/);assert.doesNotMatch(main.innerHTML,/Fixture [34]/);
 context.filter='History';context.myJobs(jobs);assert.match(main.innerHTML,/Fixture 4/);assert.doesNotMatch(main.innerHTML,/Fixture [123]/);
 const warning={hidden:true,querySelector:()=>({})};context.$=()=>warning;main.querySelectorAll=()=>[{}];
 assert.equal(context.deferUpdate({revision:9,editable:true,status:'On hold'}),true);

@@ -1,3 +1,4 @@
+from checklists import CATALOG, DEFAULTS
 import os, sqlite3, secrets, hashlib, hmac, time, json, base64, re
 from pathlib import Path
 from contextlib import contextmanager, closing
@@ -32,9 +33,11 @@ with db() as c:
  CREATE TABLE IF NOT EXISTS activity(id INTEGER PRIMARY KEY,company INTEGER,job INTEGER,uid INTEGER,action TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP);
  CREATE TABLE IF NOT EXISTS attempts(key TEXT PRIMARY KEY,count INTEGER,until INTEGER);''')
 with db() as c:
- for name,default in [('priority','Normal'),('scheduled_end',''),('materials',''),('access_notes',''),('equipment_plan','')]:
+ for name,default in [('checklist_name',''),('reading_fields','[]'),('priority','Normal'),('scheduled_end',''),('materials',''),('access_notes',''),('equipment_plan','')]:
   if name not in {r['name'] for r in c.execute('PRAGMA table_info(jobs)')}:
    c.execute(f"ALTER TABLE jobs ADD COLUMN {name} TEXT NOT NULL DEFAULT '{default}'")
+ if 'phase' not in {r['name'] for r in c.execute('PRAGMA table_info(tasks)')}:
+  c.execute("ALTER TABLE tasks ADD COLUMN phase TEXT NOT NULL DEFAULT ''")
 initializing=False
 with db() as c:
  bind_database_mode(c,DEPLOYMENT_MODE)
@@ -86,7 +89,7 @@ def owner(r,c):
 def job(c,u,i,write=False):
  j=c.execute('SELECT * FROM jobs WHERE id=? AND company=?',(i,u['company'])).fetchone()
  if not j: fail(404,'Job not found')
- if write and u['role']!='office' and j['tech']!=u['id'] and not c.execute('SELECT 1 FROM helpers WHERE job=? AND uid=?',(j['id'],u['id'])).fetchone(): fail(403,'Not your assigned job')
+ if write and u['role']!='office' and j['tech']!=u['id']: fail(403,'Not your assigned job')
  return j
 def audit(c,u,i,a): c.execute('INSERT INTO activity(company,job,uid,action) VALUES(?,?,?,?)',(u['company'],i,u['id'],a))
 def rows(c,q,args=()): return [dict(x) for x in c.execute(q,args)]
@@ -101,6 +104,7 @@ class Team(Login):
 class Customer(BaseModel):
  name:str=Field(min_length=1,max_length=120); phone:str=''; email:str=''; address:str=Field(min_length=1,max_length=500)
 class Job(BaseModel):
+ checklist:str|None=Field(default=None,max_length=40)
  customer:int; tech:int|None=None; title:str=Field(min_length=1,max_length=160); type:str; instructions:str=''; scheduled:str=''
  priority:str=Field(default='Normal',pattern='^(Low|Normal|High|Emergency)$')
  scheduled_end:str=Field(default='',max_length=40)
@@ -197,19 +201,19 @@ def customer_files(i:int,r:Request,before_id:int=0):
   u=user(r,c); co=u['company']; uid=u['id']; office=u['role']=='office'
   customer=c.execute('SELECT * FROM customers WHERE id=? AND company=?',(i,co)).fetchone()
   if not customer: fail(404,'Customer not found')
-  assigned="(j.tech=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.job=j.id AND h.uid=?))"
-  if not office and not c.execute('SELECT 1 FROM jobs j WHERE company=? AND customer=? AND '+assigned,(co,i,uid,uid)).fetchone():
+  assigned="(j.tech=?)"
+  if not office and not c.execute('SELECT 1 FROM jobs j WHERE company=? AND customer=? AND '+assigned,(co,i,uid)).fetchone():
    fail(404,'Customer not found')
   sql='SELECT j.id,j.title,j.type,j.status,j.scheduled FROM jobs j WHERE j.company=? AND j.customer=?'
   args=[co,i]
   if not office:
    sql+=' AND ('+assigned+" OR EXISTS(SELECT 1 FROM attachments a WHERE a.job=j.id AND a.shared=1 AND a.mime LIKE 'image/%'))"
-   args.extend([uid,uid])
+   args.append(uid)
   if before_id>0: sql+=' AND j.id<?'; args.append(before_id)
   jobs=rows(c,sql+' ORDER BY j.id DESC LIMIT 21',args)
   more=len(jobs)>20; jobs=jobs[:20]
   for j in jobs:
-   own=office or bool(c.execute('SELECT 1 FROM jobs j WHERE j.id=? AND '+assigned,(j['id'],uid,uid)).fetchone())
+   own=office or bool(c.execute('SELECT 1 FROM jobs j WHERE j.id=? AND '+assigned,(j['id'],uid)).fetchone())
    j['files']=rows(c,'SELECT id,name,mime,shared,created_at,office_note FROM attachments WHERE job=?'+('' if own else " AND shared=1 AND mime LIKE 'image/%'")+' ORDER BY id DESC',(j['id'],))
    j['photo_count']=sum(a['mime'].startswith('image/') for a in j['files'])
   return {'customer':dict(customer),'jobs':jobs,'next_before_id':jobs[-1]['id'] if more else None}
@@ -225,10 +229,15 @@ def checktech(c,u,t):
 @app.get('/api/jobs')
 def jobs(r:Request):
  with db() as c:
-  u=user(r,c); return rows(c,'''SELECT j.id,j.title,j.type,j.tech,j.scheduled,j.status,j.priority,j.scheduled_end,(SELECT id FROM attachments WHERE job=j.id AND mime LIKE 'image/%' AND (shared=1 OR ?='office' OR j.tech=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.job=j.id AND h.uid=?)) ORDER BY id DESC LIMIT 1) photo_id,(SELECT GROUP_CONCAT(uid) FROM helpers WHERE job=j.id) helper_ids,CASE WHEN ? = 'office' OR j.tech=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.job=j.id AND h.uid=?) THEN customers.name ELSE NULL END customer_name,
- CASE WHEN ?='office' OR j.tech=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.job=j.id AND h.uid=?) THEN customers.address END address,
- CASE WHEN ?='office' OR j.tech=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.job=j.id AND h.uid=?) THEN (SELECT COUNT(*) FROM attachments WHERE job=j.id AND office_note IS NOT NULL) ELSE 0 END office_photos,
- (SELECT COUNT(*) FROM attachments WHERE job=j.id AND mime LIKE 'image/%' AND (shared=1 OR ?='office' OR j.tech=? OR EXISTS(SELECT 1 FROM helpers h WHERE h.job=j.id AND h.uid=?))) photo_count,users.name technician,COALESCE((SELECT ROUND(100.0*AVG(done)) FROM tasks WHERE job=j.id),0) progress FROM jobs j LEFT JOIN users ON j.tech=users.id LEFT JOIN customers ON j.customer=customers.id WHERE j.company=? ORDER BY j.scheduled,j.id''',(u['role'],u['id'],u['id'],u['role'],u['id'],u['id'],u['role'],u['id'],u['id'],u['role'],u['id'],u['id'],u['role'],u['id'],u['id'],u['company']))
+  u=user(r,c); return rows(c,'''SELECT j.id,j.title,j.type,j.tech,j.scheduled,j.status,j.priority,j.scheduled_end,j.checklist_name,(SELECT id FROM attachments WHERE job=j.id AND mime LIKE 'image/%' AND (shared=1 OR ?='office' OR j.tech=?) ORDER BY id DESC LIMIT 1) photo_id,EXISTS(SELECT 1 FROM labor WHERE job=j.id AND uid=? AND departure IS NULL) my_open_clock,CASE WHEN ? = 'office' OR j.tech=? THEN customers.name ELSE NULL END customer_name,
+ CASE WHEN ?='office' OR j.tech=? THEN customers.address END address,
+ CASE WHEN ?='office' OR j.tech=? THEN (SELECT COUNT(*) FROM attachments WHERE job=j.id AND office_note IS NOT NULL) ELSE 0 END office_photos,
+ (SELECT COUNT(*) FROM attachments WHERE job=j.id AND mime LIKE 'image/%' AND (shared=1 OR ?='office' OR j.tech=?)) photo_count,users.name technician,COALESCE((SELECT ROUND(100.0*AVG(done)) FROM tasks WHERE job=j.id),0) progress FROM jobs j LEFT JOIN users ON j.tech=users.id LEFT JOIN customers ON j.customer=customers.id WHERE j.company=? ORDER BY j.scheduled,j.id''',(u['role'],u['id'],u['id'],u['role'],u['id'],u['role'],u['id'],u['role'],u['id'],u['role'],u['id'],u['company']))
+@app.get('/api/checklists')
+def checklist_catalog(r:Request):
+ with db() as c: user(r,c,True)
+ return CATALOG
+
 @app.post('/api/jobs')
 def create(v:Job,r:Request):
  with db() as c:
@@ -236,24 +245,28 @@ def create(v:Job,r:Request):
   if v.type not in ('Installation','Service','Maintenance','Warranty') or not c.execute('SELECT 1 FROM customers WHERE id=? AND company=?',(v.customer,u['company'])).fetchone(): fail(400,'Invalid job')
   i=c.execute('INSERT INTO jobs(company,customer,tech,title,type,instructions,scheduled,status) VALUES(?,?,?,?,?,?,?,?)',(u['company'],v.customer,v.tech,v.title,v.type,v.instructions,v.scheduled,'Assigned' if v.tech else 'Unassigned')).lastrowid
   c.execute('UPDATE jobs SET priority=?,scheduled_end=?,materials=?,access_notes=?,equipment_plan=? WHERE id=?',(v.priority,v.scheduled_end,v.materials,v.access_notes,v.equipment_plan,i))
-  labels=['Review work instructions','Document equipment','Verify operation and required safety checks','Review work with customer'] if v.type=='Installation' else ['Document reported issue','Record diagnosis and work','Verify operation','Review work with customer']
-  c.executemany('INSERT INTO tasks(job,label) VALUES(?,?)',[(i,x) for x in labels]); audit(c,u,i,'Created'); return {'id':i}
+  key=DEFAULTS[v.type] if v.checklist is None else v.checklist
+  spec=CATALOG.get(key)
+  if not spec or spec['kind']!=v.type: fail(400,'Choose a checklist that matches the job type')
+  c.execute('UPDATE jobs SET checklist_name=?,reading_fields=? WHERE id=?',(spec['name'],json.dumps(spec['fields']),i))
+  c.executemany('INSERT INTO tasks(job,phase,label) VALUES(?,?,?)',[(i,x['phase'],x['label']) for x in spec['tasks']])
+  audit(c,u,i,'Created'); return {'id':i}
 @app.get('/api/jobs/{i}')
 def detail(i:int,r:Request):
  with db() as c:
-  u=user(r,c); j=job(c,u,i); d=dict(j); own=u['role']=='office' or j['tech']==u['id'] or bool(c.execute('SELECT 1 FROM helpers WHERE job=? AND uid=?',(i,u['id'])).fetchone()); d['editable']=own
+  u=user(r,c); j=job(c,u,i); d=dict(j); own=u['role']=='office' or j['tech']==u['id']; d['editable']=own
   d['revision']=c.execute('SELECT COALESCE(MAX(id),0) FROM activity WHERE company=? AND job=?',(u['company'],i)).fetchone()[0]
   if own: d['customer_info']=dict(c.execute('SELECT * FROM customers WHERE id=?',(j['customer'],)).fetchone())
   else:
    for k in ('customer','instructions','notes','signature','signer','signed_at','materials','access_notes','equipment_plan'): d.pop(k,None)
-  d['tasks']=rows(c,'SELECT * FROM tasks WHERE job=?',(i,)); d['equipment']=rows(c,'SELECT * FROM equipment WHERE job=?',(i,)) if own else []; d['attachments']=rows(c,'SELECT id,name,mime,shared,created_at,office_note FROM attachments WHERE job=?'+('' if own else " AND mime LIKE 'image/%' AND shared=1"),(i,)); return d
+  d['reading_fields']=json.loads(d['reading_fields'])
+  d['tasks']=rows(c,'SELECT * FROM tasks WHERE job=? ORDER BY id',(i,)); d['equipment']=rows(c,'SELECT * FROM equipment WHERE job=?',(i,)) if own else []; d['attachments']=rows(c,'SELECT id,name,mime,shared,created_at,office_note FROM attachments WHERE job=?'+('' if own else " AND mime LIKE 'image/%' AND shared=1"),(i,)); return d
 @app.post('/api/jobs/{i}/dispatch')
 def dispatch(i:int,v:Dispatch,r:Request):
  with db() as c:
   u=user(r,c,True); j=job(c,u,i); checktech(c,u,v.tech)
   if j['status'] in ('Completed','Closed','Cancelled'): fail(409,'Job is finalized')
-  if j['tech']!=v.tech and j['tech'] is not None and c.execute('SELECT 1 FROM labor WHERE job=? AND uid=? AND departure IS NULL',(i,j['tech'])).fetchone(): fail(409,'Lead must clock out before reassignment')
-  if v.tech is not None: c.execute('DELETE FROM helpers WHERE job=? AND uid=?',(i,v.tech))
+  if j['tech']!=v.tech and j['tech'] is not None and c.execute('SELECT 1 FROM labor WHERE job=? AND uid=? AND departure IS NULL',(i,j['tech'])).fetchone(): fail(409,'Technician must clock out before reassignment')
   status=j['status'] if j['tech']==v.tech and v.tech else ('Assigned' if v.tech else 'Unassigned')
   end=j['scheduled_end']
   if j['scheduled']!=v.scheduled and end:
@@ -276,7 +289,7 @@ def work(i:int,v:Work,r:Request):
    c.execute("UPDATE jobs SET status='Closed',version=version+1 WHERE id=?",(i,)); audit(c,u,i,'Closed'); return {'ok':True}
   tasks=rows(c,'SELECT id FROM tasks WHERE job=?',(i,)); ids={t['id'] for t in tasks}
   if not set(v.done)<=ids: fail(400,'Invalid checklist')
-  if v.status in ('Completed','Cancelled') and c.execute('SELECT 1 FROM labor WHERE job=? AND departure IS NULL',(i,)).fetchone(): fail(409,'Clock out all crew members first')
+  if v.status in ('Completed','Cancelled') and c.execute('SELECT 1 FROM labor WHERE job=? AND departure IS NULL',(i,)).fetchone(): fail(409,'Close any open time entries first')
   if v.status=='Completed' and (set(v.done)!=ids or not j['signature']): fail(400,'Checklist and signature required')
   for t in ids: c.execute('UPDATE tasks SET done=? WHERE id=?',(int(t in v.done),t))
   c.execute('UPDATE jobs SET status=?,notes=?,version=version+1 WHERE id=?',(v.status,v.notes,i)); audit(c,u,i,'Work updated: '+v.status)
@@ -324,7 +337,7 @@ def attachment(i:int,r:Request,preview:bool=False):
   u=user(r,c); a=c.execute('SELECT * FROM attachments WHERE id=?',(i,)).fetchone()
   if not a: fail(404,'Not found')
   j=job(c,u,a['job']);
-  if not a['shared'] and u['role']!='office' and j['tech']!=u['id'] and not c.execute('SELECT 1 FROM helpers WHERE job=? AND uid=?',(j['id'],u['id'])).fetchone(): fail(403,'Restricted attachment')
+  if not a['shared'] and u['role']!='office' and j['tech']!=u['id']: fail(403,'Restricted attachment')
   return FileResponse(DATA/'files'/a['path'],media_type=a['mime'],filename=a['name'],content_disposition_type='inline' if preview and a['mime'].startswith('image/') else 'attachment',headers={'X-Content-Type-Options':'nosniff','Cache-Control':'no-store'})
 @app.get('/api/activity')
 def activity(r:Request):
@@ -382,4 +395,5 @@ async def live(ws:WebSocket):
   pass
 
 import operations
+import invoices
 app.mount('/',StaticFiles(directory=ROOT/'web',html=True),name='web')

@@ -106,7 +106,7 @@ Official docs:
 ## Customer files
 - Office: Customers -> Customer files & history. All jobs appear in creation
   order, newest first, with status, scheduled date, images and PDFs.
-- Assigned lead/helper: open assigned job -> Customer files & job history.
+- Assigned technician: open assigned job -> Customer files & job history.
   They see their own assigned job files and explicitly team-shared photos
   on other jobs for that customer. Private photos/PDFs from another
   technician's job remain private. Unassigned workers cannot open the

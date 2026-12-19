@@ -12,7 +12,7 @@
 
 The owner opens Team, enters a name, individual email and unique initial password (12+ characters), chooses Technician and clicks Add employee. Send the initial password privately. Existing technicians use their current credentials. Each technician should change the password under Account.
 
-Office staff assign a lead on New job and add helpers in the job. The office controls assignments. Share /app.html?tech=1 on the same site. Technicians can bookmark this link. My jobs shows lead and helper assignments. Open includes unfinished work. Today uses the device date. History includes completed, closed and cancelled work. Team board still shows crew progress and available photos.
+Office staff assign one technician on New job. The office controls assignments. Share /app.html?tech=1 on the same site. Technicians can bookmark this link. My jobs shows your assignments. Open includes unfinished work. Today uses the device date. History includes completed, closed and cancelled work. Team board still shows crew progress and available photos.
 
 ## Check before inviting customers
 

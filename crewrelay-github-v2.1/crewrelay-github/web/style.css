@@ -78,3 +78,31 @@ form{scroll-margin-top:20px}
 }
 .guide-actions .clock-state{display:block;width:100%;color:#bde5f9}
 .guide-tabs .unsaved{box-shadow:inset 0 -4px #e9922a}
+.field-dock{display:none}
+.shot-preview{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:8px}
+.shot-preview>div{max-width:132px;overflow-wrap:anywhere;font-size:13px}
+.shot-preview img{width:116px;height:88px;object-fit:contain;display:block;background:#eef3f8;border-radius:8px}
+@media(max-width:760px){
+ .tech-guide{padding-bottom:calc(82px + env(safe-area-inset-bottom))}
+ .field-dock{position:fixed;z-index:9;bottom:0;left:0;right:0;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px calc(10px + env(safe-area-inset-bottom));background:white;border-top:1px solid #bfccdc;box-shadow:0 -3px 14px #12233812}
+ .field-dock small{font-size:13px;font-weight:650;line-height:1.4}
+ .field-dock button{min-height:48px;max-width:60%;font-weight:650}
+ .tech-guide :is(form,details,input,textarea,select,button){scroll-margin-bottom:100px}
+ #toast{z-index:12;bottom:calc(88px + env(safe-area-inset-bottom))}
+ .guide-tabs button{font-size:12px;min-width:0;padding-inline:1px}
+ .crew-queue .card button{min-height:48px}
+ .crew-queue .board-photo{height:104px}
+}
+.task-phase,.check-preview h3{font-size:14px;font-weight:700;letter-spacing:.02em;color:#154b84;background:#eaf3fc;padding:10px 12px;border-radius:8px;margin:18px 0 6px}
+.check-preview{border:1px solid #cddced;padding:12px 14px;margin:0 0 18px;border-radius:10px}
+.check-preview summary{cursor:pointer;color:#124f91;font-weight:650}
+.check-preview p{margin:8px 0}
+.invoice-fields{padding:0;border:0;margin:0;min-width:0}
+.inv-pair,.inv-line{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}
+.inv-line{grid-template-columns:3fr 1fr 1.3fr auto;align-items:center;border-top:1px solid #dfebf6;padding-top:12px}
+.inv-total{background:#e5f3ff;border-radius:10px;font-weight:bold;padding:16px;margin:14px 0}
+.inv-item{display:flex;align-items:center;justify-content:space-between;gap:14px;border-top:1px solid #dfebf6;padding:16px 0;overflow-wrap:anywhere}
+.inv-item p{margin:4px 0}
+#invoice-email{margin:18px 0}
+#inv-notice{font-weight:600}
+@media(max-width:640px){.inv-line{grid-template-columns:1fr 1fr}.inv-line label:first-child,.inv-line button{grid-column:1/-1}.inv-pair{grid-template-columns:1fr}.inv-item{flex-wrap:wrap}}

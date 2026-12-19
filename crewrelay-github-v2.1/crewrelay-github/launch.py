@@ -246,9 +246,9 @@ def redeem(kind:str,v:Redeem,r:Request):
 def export(r:Request):
     with db() as c:
         u=user(r,c,True); co=u['company']; result={}
-        for table in ('customers','jobs','activity','announcements'):
+        for table in ('customers','jobs','activity','announcements','invoices'):
             result[table]=rows(c,f'SELECT * FROM {table} WHERE company=?',(co,))
-        for table in ('tasks','equipment','helpers','field_records','labor','parts','asset_history'):
+        for table in ('tasks','equipment','field_records','labor','parts','asset_history'):
             result[table]=rows(c,f'SELECT * FROM {table} WHERE job IN (SELECT id FROM jobs WHERE company=?)',(co,))
         result['attachments']=rows(c,'SELECT id,job,name,mime,shared,created_at,office_note FROM attachments WHERE job IN (SELECT id FROM jobs WHERE company=?)',(co,))
         result['team']=rows(c,'SELECT id,name,email,role,is_owner,disabled FROM users WHERE company=?',(co,))

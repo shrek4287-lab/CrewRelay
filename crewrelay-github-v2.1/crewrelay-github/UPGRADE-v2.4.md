@@ -15,6 +15,6 @@ To prepare an existing open job, use Jobsite photos from the office and Save job
 
 ## Technician check
 
-Assign a lead and helper. Look for the office count on My jobs, open the job and tap a photo for a full-size preview. Check that a newly saved photo appears while the technician is online. Save any pending edits before reloading a changed job. Confirm a different technician cannot open the private picture.
+Assign a technician. Look for the office count on My jobs, open the job and tap a photo for a full-size preview. Check that a newly saved photo appears while the technician is online. Save any pending edits before reloading a changed job. Confirm a different technician cannot open the private picture.
 
-Office references are visible to company office staff and assigned crew. They remain in customer file history under their original job. They are excluded from the built-in customer PDF. Ordinary work uploads continue to use the previous sharing and report rules. Downloaded copies remain on the receiving device.
+Office references are visible to company office staff and the assigned technician. They remain in customer file history under their original job. They are excluded from the built-in customer PDF. Ordinary work uploads continue to use the previous sharing and report rules. Downloaded copies remain on the receiving device.

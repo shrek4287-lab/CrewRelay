@@ -1,4 +1,4 @@
-# CrewRelay HVAC — GitHub hosting edition v2.5
+# CrewRelay HVAC — GitHub hosting edition v2.8
 
 CrewRelay is a mobile-friendly field service management website for HVAC
 companies. This standalone release uses Python 3.12, FastAPI, SQLite, private
@@ -8,7 +8,7 @@ and email/password company accounts. Data is not synchronized between them.
 
 - Public marketing site at /, company signup/sign-in and workspace at /app.html.
 - Office dispatch, shared technician board, calendar, installation and service
-  jobs, lead installers and helpers, customers, equipment history, photographs,
+  jobs, single-technician assignments, customers, equipment history, photographs,
   attachments, checklists, signatures, commissioning readings, materials,
   labour tracking, job comments, announcements, search and PDF reports.
 - Owner-only billing and team access administration; office and technician
@@ -18,6 +18,18 @@ and email/password company accounts. Data is not synchronized between them.
 - One CAD $50/month per company subscription, a 30-day no-card trial,
   Stripe Checkout, customer portal and verified webhooks. Subscribing starts
   paid billing immediately, even if some local trial time remains.
+
+## v2.8 email invoices
+
+Read [UPGRADE-v2.8.md](UPGRADE-v2.8.md) to set up office invoicing for completed jobs.
+
+## v2.7 job-specific checklists
+
+See [UPGRADE-v2.7.md](UPGRADE-v2.7.md) for checklist setup and verification.
+
+## v2.6 single-technician dispatch
+
+Read [UPGRADE-v2.6.md](UPGRADE-v2.6.md) before updating existing assignments.
 
 ## v2.5 guided technician screens
 
@@ -59,7 +71,7 @@ app:app, so the billing and account routes are registered.
 GitHub Actions runs API integration tests and JS syntax checks on pushes and
 pull requests. It needs no Stripe secrets. To run locally:
 
-    .venv\Scripts\python -m unittest -v test_app test_ops test_billing test_security test_v22 test_v23
+    .venv\Scripts\python -m unittest -v test_app test_ops test_billing test_security test_v22 test_v23 test_v27 test_invoices
     node test_field.cjs
 
 Tests use temporary SQLite and simulated Stripe objects. The actual SDK
