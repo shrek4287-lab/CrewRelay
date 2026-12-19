@@ -214,3 +214,12 @@ form{scroll-margin-top:20px}
 .archive-unit{padding:8px 12px;background:#eaf6f4;border-radius:8px}
 .archive-file button[data-history-photo]{min-height:44px;margin-top:8px;font-size:14px}
 .archive-file button[data-history-photo][aria-pressed=true]{background:#116654;color:white}
+.calendar [data-day]:has(.new-slot){cursor:pointer}
+.calendar .new-slot{background:#e8f2ff;color:#164d97;border:1px dashed #8cafd5;font-weight:650;min-height:34px;font-size:12px}
+.calendar .new-slot:hover,.calendar .new-slot:focus-visible{background:#164d97;color:white}
+.calendar .booking-saved{background:#076957;outline:2px solid #13a480}
+.day-summary{white-space:pre-wrap;background:#f0f6fb;padding:12px;border-radius:8px;overflow-wrap:anywhere}
+.quick-customer-add{margin-bottom:16px;border-bottom:1px solid #dce5ee;padding-bottom:12px}
+.quick-customer-add summary{color:#154b84;cursor:pointer;font-weight:650;padding:10px 0}
+#cancel-booking{margin-bottom:14px}
+@media(max-width:760px){.calendar .new-slot,.calendar [data-calendar-job]{min-height:44px}.calendar section{margin-bottom:2px}}

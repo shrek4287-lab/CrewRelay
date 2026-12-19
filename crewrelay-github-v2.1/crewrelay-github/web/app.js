@@ -21,12 +21,118 @@ async function customers(){
  form('#add',async d=>{await api('/customers',d);await customers()})
 }
 async function team(){let a=await api('/team');main.innerHTML=`<h1>Team</h1>${me.is_owner?`<section><form id="add">${input('name','Name')}${input('email','Email','email')}${input('password','Initial password (12+ characters)','password')}${select('role','Role',[['tech','Technician'],['office','Office']])}<button>Add employee</button></form><p class="muted">Share the initial password privately. Technicians can change it under Account.</p><p>Technician login · <a href="/app.html?tech=1" target="_blank" rel="noopener">${esc(location.origin)}/app.html?tech=1</a></p></section>`:''}${a.map(x=>`<section class="row"><span>${esc(x.name)} · ${esc(x.role)}${x.is_owner?' · Owner':''}${x.disabled?' · Access revoked':''}</span>${me.is_owner&&!x.is_owner&&!x.disabled?`<button class="secondary" data-revoke="${x.id}">Revoke access</button>`:''}</section>`).join('')}`;if($('#add'))form('#add',async d=>{await api('/team',d);await team()});document.querySelectorAll('[data-revoke]').forEach(b=>b.onclick=safe(async()=>{if(confirm('Revoke this team member’s access? Their work history will be retained.')){await api('/team/'+b.dataset.revoke+'/revoke',{});await team()}}))}
-const techopts=a=>[['','Unassigned'],...a.filter(x=>x.role==='tech'&&!x.disabled).map(x=>[x.id,x.name])];async function newjob(){let [a,t,catalog]=await Promise.all([api('/customers'),api('/team'),api('/checklists')]);if(view!=='New job')return;main.innerHTML=`<h1>Create job</h1><section><form id="add">${select('customer','Customer',a.map(x=>[x.id,x.name]))}${select('tech','Technician',techopts(t))}${input('title','Job title')}${select('type','Type',[['Installation','Installation'],['Service','Service'],['Maintenance','Maintenance'],['Warranty','Warranty']])}<label>Job checklist<select name="checklist" required></select></label><details class="check-preview"></details>${input('scheduled','Scheduled local time','datetime-local','',false)}${input('scheduled_end','Estimated finish · defaults to a 1-hour booking','datetime-local','',false)}${select('priority','Priority',['Low','Normal','High','Emergency'].map(x=>[x,x]),'Normal')}${area('equipment_plan','Planned equipment / capacity')}${area('materials','Required materials')}${area('access_notes','Site access and parking')}${area('instructions','Scope of work and instructions')}${photoPicker()}<button>Create job</button></form></section>`;const createForm=$('#add'),sendPhotos=bindPicker(createForm);checklistPreview(createForm,catalog);form('#add',async d=>{d.customer=+d.customer;d.tech=d.tech?+d.tech:null;let x=await api('/jobs',d);createForm.onsubmit=e=>e.preventDefault();createForm.querySelector('button:not([type])').textContent='Job created';let failed=await sendPhotos(x.id);if(!createForm.isConnected)return;await detail(x.id);if(failed.length&&currentJob===x.id){const warning=document.createElement('section');warning.setAttribute('role','alert');warning.textContent='Job created. Please reselect these photos below and save again. '+failed.join(' · ');main.prepend(warning)}})}
+const techopts=a=>[['','Unassigned'],...a.filter(x=>x.role==='tech'&&!x.disabled).map(x=>[x.id,x.name])];async function newjob(context=null){let [a,t,catalog]=await Promise.all([api('/customers'),api('/team'),api('/checklists')]);if(view!=='New job')return;main.innerHTML=`<h1>Create job</h1><section><form id="add">${select('customer','Customer',a.map(x=>[x.id,context?x.name+' · '+x.address:x.name]))}${select('tech','Technician',techopts(t))}${input('title','Job title')}${select('type','Type',[['Installation','Installation'],['Service','Service'],['Maintenance','Maintenance'],['Warranty','Warranty']])}<label>Job checklist<select name="checklist" required></select></label><details class="check-preview"></details>${input('scheduled','Scheduled local time','datetime-local','',false)}${input('scheduled_end','Estimated finish · defaults to a 1-hour booking','datetime-local','',false)}${select('priority','Priority',['Low','Normal','High','Emergency'].map(x=>[x,x]),'Normal')}${area('equipment_plan','Planned equipment / capacity')}${area('materials','Required materials')}${area('access_notes','Site access and parking')}${area('instructions','Scope of work and instructions')}${photoPicker()}<button>Create job</button></form></section>`;const createForm=$('#add'),sendPhotos=bindPicker(createForm);checklistPreview(createForm,catalog);if(context)bookingForm(createForm,context);form('#add',async d=>{d.customer=+d.customer;d.tech=d.tech?+d.tech:null;let x=await api('/jobs',d);createForm.onsubmit=e=>e.preventDefault();createForm.querySelector('button:not([type])').textContent='Job created';let failed=await sendPhotos(x.id);if(!createForm.isConnected)return;
+if(context&&!failed.length){await returnToCalendar(context,x.id,d.scheduled.slice(0,10));toast('Job #'+x.id+' scheduled for '+prettyDate(d.scheduled));return}
+await detail(x.id);if(failed.length&&currentJob===x.id){const warning=document.createElement('section');warning.setAttribute('role','alert');warning.textContent='Job created. Please reselect these photos below and save again. '+failed.join(' · ');main.prepend(warning)}})}
 async function detail(i,j,o){view='detail';let p='/jobs/'+i, final=['Completed','Closed','Cancelled'].includes(j.status), editable=j.editable&&!final;let t=j.team;if(view!=='detail'||i!==currentJob)return;main.innerHTML=`<button class="secondary" id="back">${me.role==='tech'?'← My jobs':'← Team board'}</button><h1>${esc(j.title)}</h1><p>JOB-${i} · ${esc(j.status)} · ${esc(prettyDate(j.scheduled))} · ${esc(j.priority)} priority</p>${j.customer_info?`<section data-tool="Brief"><h2>Customer</h2>${esc(j.customer_info.name)}<p>${esc(j.customer_info.phone)}</p>${mapPanel(j.customer_info.address)}<p><button class="secondary" id="job-customer-files">Customer files & job history</button></p><h2>Instructions</h2><p>${esc(j.instructions||'No instructions recorded')}</p><h3>Planned equipment</h3><p>${esc(j.equipment_plan||'No equipment plan recorded')}</p><h3>Materials</h3><p>${esc(j.materials||'No materials listed')}</p><h3>Site access</h3><p>${esc(j.access_notes||'No access instructions recorded')}</p><h3>Estimated finish</h3><p>${esc(prettyDate(j.scheduled_end))}</p></section>`:''}${me.role==='office'&&!final?`<section><h2>Office dispatch</h2><form id="dispatch">${select('tech','Technician',techopts(t),j.tech??'')}${input('scheduled','Scheduled local time','datetime-local',j.scheduled,false)}${input('scheduled_end','Estimated finish','datetime-local',j.scheduled_end,false)}<small>Blank finish reserves one hour. Adjust the finish when changing the start.</small><button>Save assignment</button></form></section>`:''}<section data-tool="Work"><h2>${esc(j.checklist_name||'Checklist & work')}</h2><form id="work">${readingCards(j,editable)}${editable?select('status','Status',[...new Set([j.status,...(j.status==='Completed'?['Closed']:([...( {Assigned:['En route','On site','In progress','On hold'],'En route':['On site','On hold'],'On site':['In progress','On hold'],'In progress':['On hold','Completed'],'On hold':['In progress','En route'],Unassigned:[]}[j.status]||[]),...(me.role==='office'?['Cancelled']:[])]))])].map(x=>[x,x]),j.status)+area('notes',j.type==='Service'?'Work notes · diagnosis, action and follow-up':'Work notes',j.notes)+'<button>Save work</button>':''}</form></section>${j.editable?`<section data-tool="Equipment"><h2>Equipment</h2>${j.equipment.map(x=>`<p>${esc(x.manufacturer)} · ${esc(x.model)} · ${esc(x.serial)}</p>`).join('')}${editable?`<form id="equipment">${input('manufacturer','Manufacturer')}${input('model','Model')}${input('serial','Serial')}<button>Add equipment</button></form>`:''}</section>`:''}<section data-tool="Photos"><h2>Job photos & attachments</h2><div class="grid photos">${j.attachments.filter(x=>x.office_note==null).map(x=>`<div><p>${esc(x.name)}</p>${x.mime.startsWith('image/')?`<img data-photo="${x.id}" alt="Job photo">`:''}<button data-file="${x.id}">Open file</button></div>`).join('')}</div>${editable?'<form id="upload"><input name="file" type="file" accept="image/jpeg,image/png,application/pdf" multiple required><p class="muted">Choose one or more files (10 MB maximum each).</p><label class="row"><input type="checkbox" name="share" value="true">Share selected progress photos with the team (only with permission; no sensitive details)</label><button>Upload files</button></form>':''}</section>${j.editable?`<section data-tool="Finish"><h2>Customer acknowledgment</h2>${j.signature?`<p>Signed by ${esc(j.signer)} · ${esc(j.signed_at)} UTC</p><img style="max-width:100%" src="${esc(j.signature)}" alt="Signature">`:''}${editable?`<p>I acknowledge the work described in this job record.</p><form id="sign">${input('signer','Customer name')}<canvas width="600" height="180"></canvas><div class="row"><button type="button" class="secondary" id="clear">Clear</button><button>Save signature</button></div></form>`:''}</section>`:''}`;$('#back').onclick=safe(()=>navigate(me.role==='tech'?'My jobs':'Team board'));if($('#job-customer-files'))$('#job-customer-files').onclick=safe(()=>openCustomerArchive(j.customer,()=>detail(i),'← Job details'));bindMapPanels();if($('#dispatch'))form('#dispatch',async d=>{d.tech=d.tech?+d.tech:null;await api(p+'/dispatch',{...d,version:j.version});await detail(i)});if($('#work button:not([type])'))form('#work',async(d,f)=>{const result=await FieldStore.submit(j,f);if(result.queued){toast('Saved on device · waiting for sync');return}await detail(i);toast('Work saved')});if($('#equipment'))form('#equipment',async d=>{await api(p+'/equipment',d);await detail(i)});if($('#upload'))form('#upload',async(d,f)=>{let files=[...f.elements.file.files,...(f.elements.camera?.files||[])],share=f.elements.share.checked,saved=0,queued=0;try{for(const file of files){let fd=new FormData();fd.append('file',file);fd.append('share',String(share));const a=await FieldStore.photo(i,fd);if(a.queued)queued++;else saved++}if(queued){f.reset();delete f.dataset.dirty;f.elements.file.dispatchEvent(new Event('change'));toast(saved+' saved · '+queued+' queued on device');return}await detail(i);toast(saved+' file(s) saved to customer history.')}catch(e){if(saved)await detail(i);throw Error(saved+' of '+files.length+' files saved. '+e.message)}});async function blob(id){let r=await fetch('/api/attachments/'+id,{credentials:'same-origin'});if(!r.ok)throw Error('File access denied');return URL.createObjectURL(await r.blob())}document.querySelectorAll('[data-photo]').forEach(async el=>{try{el.src=await blob(el.dataset.photo);el.onload=()=>URL.revokeObjectURL(el.src)}catch(e){toast(e.message)}});document.querySelectorAll('[data-file]').forEach(el=>el.onclick=safe(async()=>{let url=await blob(el.dataset.file);let a=document.createElement('a');a.href=url;a.download=j.attachments.find(x=>x.id===+el.dataset.file).name;a.click();setTimeout(()=>URL.revokeObjectURL(url),30000)}));if($('#sign')){let c=$('canvas'),ctx=c.getContext('2d'),drawing=false,ink=false;ctx.lineWidth=3;ctx.lineCap='round';function pos(e){let b=c.getBoundingClientRect();return [(e.clientX-b.left)*c.width/b.width,(e.clientY-b.top)*c.height/b.height]}c.onpointerdown=e=>{drawing=true;c.setPointerCapture(e.pointerId);ctx.beginPath();ctx.moveTo(...pos(e))};c.onpointermove=e=>{if(drawing){ctx.lineTo(...pos(e));ctx.stroke();ink=true}};c.onpointerup=c.onpointercancel=()=>drawing=false;$('#clear').onclick=()=>{ctx.clearRect(0,0,c.width,c.height);ink=false};form('#sign',async d=>{if(!ink)throw Error('Draw signature first');await api(p+'/signature',{signer:d.signer,image:c.toDataURL()});await detail(i)})}}
 
 function launchAccount(){if(view!=='Account')return;let s=document.createElement('section');s.innerHTML='<h2>Account services</h2><form id="verify-email">'+input('email','Your email','email')+'<button>Send verification link</button></form>';main.append(s);form('#verify-email',async d=>{await api('/account-link/verify',d);toast('If eligible, an email will be sent.')});for(let k of ['checkout','portal'])if($('#'+k))$('#'+k).onclick=safe(async()=>{location.href=(await api('/billing/'+k,{})).url})}
 const oldNavigate=navigate;navigate=async n=>{await oldNavigate(n);launchAccount();if(n==='Schedule')await calendarView()};
-let calendarMonth;async function calendarView(keep=false){let jobs=await api('/jobs');if(view!=='Schedule')return;let now=keep&&calendarMonth?calendarMonth:new Date(),year=now.getFullYear(),month=now.getMonth();function render(){calendarMonth=new Date(year,month,1);let first=new Date(year,month,1),days=new Date(year,month+1,0).getDate();main.innerHTML='<h1>Dispatch calendar</h1><section class="row"><button id="prev-month">Previous</button><b>'+first.toLocaleDateString(undefined,{month:'long',year:'numeric'})+'</b><button id="next-month">Next</button></section><div class="calendar">'+['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(x=>'<b>'+x+'</b>').join('')+'<div></div>'.repeat(first.getDay())+Array.from({length:days},(_,i)=>{let day=i+1,key=year+'-'+String(month+1).padStart(2,'0')+'-'+String(day).padStart(2,'0');return '<section><b>'+day+'</b>'+jobs.filter(j=>(j.scheduled||'').startsWith(key)).map(j=>`<button data-calendar-job="${j.id}">${esc(j.scheduled.slice(11,16))} ${esc(j.title)} · ${esc(j.technician||'Unassigned')}</button>`).join('')+'</section>'}).join('')+'</div>';$('#prev-month').onclick=()=>{month--;if(month<0){month=11;year--}render()};$('#next-month').onclick=()=>{month++;if(month>11){month=0;year++}render()};document.querySelectorAll('[data-calendar-job]').forEach(b=>b.onclick=safe(()=>detail(+b.dataset.calendarJob)))}render()}
+let calendarMonth,calendarRequest=0;
+function bookingDay(value){
+  const [year,month,day]=value.split('-').map(Number);
+  return new Date(year,month-1,day);
+}
+async function calendarView(keep=false,focusId=null){
+  const request=++calendarRequest;
+  const jobs=await api('/jobs');
+  if(view!=='Schedule'||request!==calendarRequest)return;
+  const office=me.role==='office';
+  const date=keep&&calendarMonth?calendarMonth:new Date();
+  let year=date.getFullYear(),month=date.getMonth();
+  const scroll=keep?main.querySelector('.calendar')?.scrollLeft||0:0;
+  function render(){
+    calendarMonth=new Date(year,month,1);
+    const days=new Date(year,month+1,0).getDate();
+    const monthName=calendarMonth.toLocaleDateString(undefined,{month:'long',year:'numeric'});
+    main.innerHTML='<h1>Dispatch calendar</h1><section class="row"><button id="prev-month">Previous</button><b>'+esc(monthName)+'</b><button id="next-month">Next</button></section>'+
+      (office?'<p class="muted">Choose a day to create a job. Drag an existing booking to move it.</p>':'')+
+      '<div class="calendar">'+['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(x=>'<b>'+x+'</b>').join('')+
+      '<div></div>'.repeat(calendarMonth.getDay())+
+      Array.from({length:days},(_,index)=>{
+        const day=index+1,key=year+'-'+String(month+1).padStart(2,'0')+'-'+String(day).padStart(2,'0');
+        const slots=jobs.filter(j=>j.scheduled?.startsWith(key));
+        return '<section data-day="'+key+'"><b>'+day+'</b>'+
+          (office?'<button type="button" class="new-slot" data-book="'+key+'" aria-label="New job on '+key+'">+ New job</button>':'')+
+          slots.map(j=>'<button data-calendar-job="'+j.id+'">'+esc(j.scheduled.slice(11,16))+' '+esc(j.title)+' · '+esc(j.technician||'Unassigned')+'</button>').join('')+'</section>';
+      }).join('')+'</div>';
+    $('#prev-month').onclick=()=>{if(--month<0){month=11;year--}render()};
+    $('#next-month').onclick=()=>{if(++month>11){month=0;year++}render()};
+    const grid=main.querySelector('.calendar');
+    grid.querySelectorAll('[data-calendar-job]').forEach(b=>{
+      const id=Number(b.dataset.calendarJob);
+      b.onclick=safe(()=>detail(id));
+      if(office&&!finished(jobs.find(j=>j.id===id).status)){
+        b.draggable=true;b.ondragstart=e=>e.dataTransfer.setData('application/x-crewrelay-job',String(id));
+      }
+    });
+    if(!office)return;
+    for(const cell of grid.querySelectorAll('[data-day]')){
+      const key=cell.dataset.day;
+      cell.onclick=safe(async e=>{
+        if(e.target.closest('[data-calendar-job]')||view!=='Schedule')return;
+        const context={key,jobs,scroll:grid.scrollLeft,y:window.scrollY};
+        view='New job';
+        try{await newjob(context)}catch(err){if(view==='New job')view='Schedule';throw err}
+      });
+      cell.ondragover=e=>e.preventDefault();
+      cell.ondrop=safe(async e=>{
+        e.preventDefault();
+        const id=Number(e.dataTransfer.getData('application/x-crewrelay-job'));
+        const j=jobs.find(x=>x.id===id);
+        if(!j||finished(j.status)||j.scheduled.startsWith(key))return;
+        await api('/jobs/'+id+'/dispatch',{tech:j.tech,version:j.version,scheduled:key+'T'+(j.scheduled.slice(11,16)||'08:00')});
+        if(view==='Schedule')await calendarView(true);
+      });
+    }
+    const target=focusId&&grid.querySelector('[data-calendar-job="'+focusId+'"]');
+    if(target){target.classList.add('booking-saved');target.focus();target.scrollIntoView({block:'center',inline:'nearest'})}
+  }
+  render();
+  if(!focusId)main.querySelector('.calendar').scrollLeft=scroll;
+}
+
+async function returnToCalendar(context,id,date){
+  calendarMonth=bookingDay(date||context.key);
+  view='Schedule';
+  await calendarView(true,id);
+  if(!id&&view==='Schedule'){
+    const grid=main.querySelector('.calendar');
+    grid.scrollLeft=context.scroll;window.scrollTo(0,context.y);
+  }
+}
+
+function bookingForm(f,context){
+  const day=bookingDay(context.key);
+  main.querySelector('h1').textContent='New job · '+day.toLocaleDateString(undefined,{weekday:'short',month:'short',day:'numeric',year:'numeric'});
+  const cancel=document.createElement('button');
+  cancel.type='button';cancel.className='secondary';cancel.id='cancel-booking';cancel.textContent='← Cancel and return to calendar';
+  main.prepend(cancel);
+  cancel.onclick=safe(()=>{if(!f.dataset.pending)return returnToCalendar(context)});
+  const start=f.elements.scheduled,end=f.elements.scheduled_end;
+  start.value=context.key+'T08:00';start.required=true;
+  const summary=document.createElement('p');summary.className='day-summary';
+  function update(){
+    const date=start.value.slice(0,10);
+    const list=context.jobs.filter(x=>x.scheduled?.startsWith(date)&&date&&!finished(x.status));
+    summary.textContent=list.length?list.map(x=>x.scheduled.slice(11,16)+' · '+(x.technician||'Unassigned')+' · '+x.title).join('\n'):'No other active bookings on this day.';
+  }
+  start.addEventListener('change',update);update();
+  f.prepend(start.parentElement,end.parentElement,summary);
+  const customer=f.elements.customer;
+  customer.required=true;
+  customer.prepend(new Option('Select a customer',''));customer.value='';
+  const extra=document.createElement('details');extra.className='quick-customer-add';
+  extra.innerHTML='<summary>+ Add a customer</summary><form id="booking-customer">'+input('name','Customer name')+input('phone','Phone','tel','',false)+input('email','Email','email','',false)+input('address','Full jobsite address')+'<button>Save customer and select</button></form>';
+  f.before(extra);extra.open=customer.options.length===1;
+  form('#booking-customer',async(d,el)=>{
+    const saved=await api('/customers',d);
+    customer.add(new Option(d.name+' · '+d.address,saved.id));customer.value=saved.id;
+    el.reset();extra.open=false;toast('Customer saved');customer.focus();
+  });
+  window.scrollTo(0,0);
+}
+
 const oldAuth=auth;auth=function(register=false){
  oldAuth(register);if(register)return;
  let b=document.createElement('button');b.textContent='Forgot password?';b.className='secondary';b.type='button';main.querySelector('section').append(b);
@@ -63,8 +169,7 @@ const baseDetail=detail;detail=async function(i,refresh=false){
  }
 };
 const baseStart=start;start=async function(){await baseStart();for(let n of ['Search','Announcements',...(me.is_owner?['Billing']:[])]){let b=document.createElement('button');b.textContent=n;b.onclick=safe(()=>navigate(n));$('#nav').append(b)}};const baseNav=navigate;navigate=async function(n){if(n==='Search'){view=n;main.innerHTML='<h1>Search</h1><section><form id="search">'+input('q','Job, customer, address or serial')+'<button>Search</button></form><div id="results"></div></section>';form('#search',async d=>{let a=await api('/search?q='+encodeURIComponent(d.q));$('#results').innerHTML=a.map(x=>`<p><button data-result="${x.id}">${esc(x.title)} · ${esc(x.status)}</button></p>`).join('')||'No results';document.querySelectorAll('[data-result]').forEach(b=>b.onclick=safe(()=>detail(+b.dataset.result)))});return}if(n==='Announcements'){view=n;let a=await api('/announcements');main.innerHTML='<h1>Office announcements</h1><section>'+a.map(x=>`<p><b>${esc(x.name)} · ${esc(x.created)}</b><br>${esc(x.body)}</p>`).join('')+(me.role==='office'?'<form id="announce">'+area('body','Announcement','')+'<button>Publish</button></form>':'')+'</section>';if($('#announce'))form('#announce',async d=>{await api('/announcements',d);await navigate(n)});return}await baseNav(n)};
-// Add drag-and-drop to calendar cells, including month changes.
-const observer=new MutationObserver(()=>{if(view!=='Schedule'||me?.role!=='office')return;let cells=[...document.querySelectorAll('.calendar section')];for(let cell of cells){if(cell.dataset.dropReady)continue;cell.dataset.dropReady='1';cell.ondragover=e=>e.preventDefault();cell.ondrop=safe(async e=>{e.preventDefault();let id=Number(e.dataTransfer.getData('text/plain'));if(!id)return;let j=await api('/jobs/'+id),heading=document.querySelector('#prev-month')?.nextElementSibling?.textContent;let date=new Date(heading+' 1');if(isNaN(date))throw Error('Invalid month');let day=Number(cell.querySelector('b').textContent);let key=date.getFullYear()+'-'+String(date.getMonth()+1).padStart(2,'0')+'-'+String(day).padStart(2,'0');await api('/jobs/'+id+'/dispatch',{tech:j.tech,version:j.version,scheduled:key+'T'+(j.scheduled?.slice(11,16)||'08:00')});await navigate('Schedule')});for(let b of cell.querySelectorAll('[data-calendar-job]')){b.draggable=true;b.ondragstart=e=>e.dataTransfer.setData('text/plain',b.dataset.calendarJob)}}});observer.observe(main,{childList:true,subtree:true});
+
 
 
 

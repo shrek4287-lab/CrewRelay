@@ -1,4 +1,8 @@
-# CrewRelay HVAC — GitHub hosting edition v3.6
+# CrewRelay HVAC — GitHub hosting edition v3.7
+
+## v3.7 dispatch calendar
+
+Office staff can select a calendar day to book work. See [UPGRADE-v3.7.md](UPGRADE-v3.7.md).
 
 ## v3.6 customer history and payments
 
