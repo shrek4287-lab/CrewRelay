@@ -19,10 +19,15 @@ function myJobs(all){
   <div class="job-tabs">${Object.entries(tabs).map(([name,test])=>`<button type="button" class="${filter===name?'':'secondary'}" aria-pressed="${filter===name}" data-scope="${name}">${name} · ${jobs.filter(test).length}</button>`).join('')}</div>
   ${sections.map(name=>`<h2 class="queue-group">${name}</h2><div class="grid crew-queue">${selected.filter(j=>group(j)===name).map(j=>`<article class="card">
   <div class="row"><small>JOB-${j.id}</small><span class="pill">${esc(j.status)}</span></div>
-  <h2>${esc(j.title)}</h2><strong>${esc(j.customer_name)}</strong>
+  <h2>${esc(j.title)}</h2><button type="button" class="visit-customer" data-visit-customer="${j.customer_id}"><strong>${esc(j.customer_name)}</strong><small>Contact, history &amp; photos ›</small></button>
   <p>${esc(prettyDate(j.scheduled))}${j.scheduled_end?' · Finish '+esc(prettyDate(j.scheduled_end)):''}</p>${j.correction&&!finished(j.status)?'<strong class="attention">Correction requested</strong>':''}<div class="job-meta"><span>${esc(j.checklist_name||j.type)}</span><span>${esc(j.priority)} priority</span><span>${j.photo_count} photos</span>${j.office_photos?`<b class="ref-label">${Number(j.office_photos)} from office</b>`:''}</div>
   ${j.address?`<a class="queue-address" href="${esc(mapLinks(j.address).directions)}" target="_blank" rel="noopener noreferrer" title="Get directions in Google Maps">${esc(j.address)} ↗</a>`:''}
   <div class="bar"><i style="width:${Number(j.progress)}%"></i></div><div class="row"><small>${j.progress}% checklist</small><button data-job="${j.id}">${j.my_open_clock||group(j)==='Underway'?'Continue job':finished(j.status)?'Review job':'View job'}</button></div></article>`).join('')}</div>`).join('')||'<section>No jobs in this view. Your office assigns your work.</section>'}`;
+  main.querySelectorAll('[data-visit-customer]').forEach(b=>b.onclick=safe(async()=>{
+    const y=window.scrollY,scope=filter;
+    const back=async()=>{view='My jobs';filter=scope;await board();window.scrollTo(0,y)};
+    await openCustomerArchive(Number(b.dataset.visitCustomer),back,'← My jobs');
+  }));
   main.querySelectorAll('[data-end-shift]').forEach(b=>b.onclick=safe(async()=>{
     if(!confirm('Clock out of job #'+b.dataset.endShift+' now?'))return;
     await api('/ops/'+b.dataset.endShift+'/clock/out',{});await board();

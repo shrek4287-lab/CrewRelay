@@ -22,7 +22,7 @@ function evidencePanel(j){
 function officeReview(j,o,add,show){
   const box=document.createElement('section');
   const minutes=o.labor.reduce((n,x)=>n+(x.departure?Math.max(0,Date.parse(x.departure.replace(' ','T')+'Z')-Date.parse(x.arrival.replace(' ','T')+'Z'))/60000:0),0);
-  box.innerHTML='<h2>'+ (j.status==='Completed'?'Review before invoicing':'Job documentation')+'</h2>'+
+  box.innerHTML='<h2>'+ (j.status==='Completed'?'Review completed work':'Job documentation')+'</h2>'+
     '<p>'+Math.round(minutes||0)+' min logged · '+(j.signature?'Signed by '+esc(j.signer):'Signature missing')+'</p>'+
     (j.correction?'<p class="attention">Previous correction request · '+esc(j.correction)+'</p>':'')+
     evidencePanel(j)+(j.reviews||[]).map(r=>'<p>'+esc(r.created)+' UTC · '+esc(r.name)+' · '+esc(r.decision)+' · '+esc(r.reason)+'</p>').join('');
@@ -38,8 +38,8 @@ function officeReview(j,o,add,show){
       if(invoice)await openInvoice(j.id);else await detail(j.id);
     };
     add(actions,'Approve & close',()=>decide(false));
-    if(!j.invoice_summary){
-      add(actions,'Approve & prepare invoice',()=>decide(true));
+    {
+      if(!j.invoice_summary)add(actions,'Approve & prepare invoice',()=>decide(true));
       add(actions,'Return for correction',async()=>{
         const reason=prompt('What must the technician correct? This puts the job on hold and requires a new signature.');
         if(!reason?.trim())return;

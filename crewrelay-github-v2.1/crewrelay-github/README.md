@@ -1,4 +1,8 @@
-# CrewRelay HVAC — GitHub hosting edition v3.5
+# CrewRelay HVAC — GitHub hosting edition v3.6
+
+## v3.6 customer history and payments
+
+See [UPGRADE-v3.6.md](UPGRADE-v3.6.md) for the current workflow. It supersedes earlier invoice timing and photo access instructions.
 
 ## v3.5 quick checklists
 

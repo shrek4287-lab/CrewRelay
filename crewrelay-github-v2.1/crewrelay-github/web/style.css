@@ -205,3 +205,12 @@ form{scroll-margin-top:20px}
 #work .skipped-task input{display:none!important}#work .skipped-task{color:#6b7280!important}
 #work .skip-line [hidden]{display:none!important}
 #work .na-state{padding:6px;border-radius:7px}
+.crew-queue button.visit-customer{display:flex;flex-direction:column;align-items:flex-start;text-align:left;gap:3px;padding:10px 12px;background:#eaf3ff;color:#144c9c;border-radius:10px;width:100%;overflow-wrap:anywhere}
+.visit-customer strong{font-size:18px;text-decoration:underline;text-underline-offset:3px}
+.visit-customer:focus-visible{outline:3px solid #164eac}
+.archive-contact,.archive-job{overflow-wrap:anywhere}
+.archive-contact h3{margin-top:18px}
+.archive-notes{white-space:pre-wrap;border-left:3px solid #639cdc;padding:8px 12px;background:#f1f6fd}
+.archive-unit{padding:8px 12px;background:#eaf6f4;border-radius:8px}
+.archive-file button[data-history-photo]{min-height:44px;margin-top:8px;font-size:14px}
+.archive-file button[data-history-photo][aria-pressed=true]{background:#116654;color:white}

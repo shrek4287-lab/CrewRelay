@@ -30,6 +30,8 @@ class Revision(BaseModel):
     version:int=Field(ge=0)
 
 class Draft(Revision):
+    etransfer_agreed:bool=False
+    etransfer_email:str=Field(default='',max_length=254)
     issued:date
     due:date
     contact:str=Field(min_length=1,max_length=400)
@@ -47,7 +49,6 @@ def source(c,u,i):
       JOIN customers k ON k.id=j.customer AND k.company=j.company
       WHERE j.id=? AND j.company=?""",(i,u['company'])).fetchone()
     if not row:fail(404,'Job not found')
-    if row['status']!='Closed' and not (row['status']=='Completed' and c.execute('SELECT 1 FROM invoices WHERE job=?',(i,)).fetchone()):fail(409,'Office approval is required before invoicing')
     return dict(row)
 
 def lookup(c,u,i,version=None):
@@ -64,6 +65,11 @@ def amounts(d):
     if d.due<d.issued:fail(400,'Due date must follow or equal the invoice date')
     if not d.contact.strip():fail(400,'Enter business contact details')
     result=d.model_dump(mode='json')
+    dest=d.etransfer_email.strip()
+    if d.etransfer_agreed:
+        if not re.fullmatch(r"[a-zA-Z0-9_+.'%-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,63}",dest):fail(400,'Enter the business e-Transfer receiving email')
+        result['etransfer_email']=dest
+    elif dest:fail(400,'Confirm the agreed payment method first')
     for line,x in zip(result['lines'],d.lines):
         line['amount']=int((x.quantity*x.price*100).quantize(Decimal(1),rounding=ROUND_HALF_UP))
     result['subtotal']=sum(x['amount'] for x in result['lines'])
@@ -75,11 +81,11 @@ def amounts(d):
 def invoice_list(r:Request):
     with db() as c:
         u=user(r,c,True)
-        return rows(c,"""SELECT j.id,j.title,k.name customer_name,j.customer,v.serial,
+        return rows(c,"""SELECT j.id,j.title,j.status job_status,k.name customer_name,j.customer,v.serial,
          v.total,COALESCE(v.status,'Not invoiced') status,v.sent_at,v.recipient,v.paid_at
          FROM jobs j JOIN customers k ON k.id=j.customer AND k.company=j.company
          LEFT JOIN invoices v ON v.job=j.id AND v.company=j.company
-         WHERE j.company=? AND (j.status='Closed' OR (j.status='Completed' AND v.serial IS NOT NULL)) ORDER BY j.id DESC""",(u['company'],))
+         WHERE j.company=? ORDER BY j.id DESC""",(u['company'],))
 
 @app.get('/api/invoices/{i}')
 def invoice_view(i:int,r:Request):
@@ -111,6 +117,10 @@ def save_invoice(i:int,v:Draft,r:Request):
 
 def cad(n):return f'${n//100:,}.{n%100:02d}'
 
+def instructions(v):
+    if not v['body'].get('etransfer_agreed') or v['paid_at']:return ''
+    return f"Interac e-Transfer agreed. Send {cad(v['total'])} CAD to {v['body']['etransfer_email']}. Include {number(v['serial'])} in the message. Verify the recipient before sending."
+
 def render(v):
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle
     from reportlab.lib.styles import ParagraphStyle
@@ -138,6 +148,8 @@ def render(v):
                   p(f"{b['tax_label']} ({b['tax_rate']}%)     "+cad(b['tax']),align=2),
                   p('Total CAD     '+cad(v['total']),14,True,align=2)])
     if v['paid_at']:story.append(p('Paid in full · '+v['paid_at']+' UTC',11,True,align=2))
+    if instructions(v):story.extend([Spacer(1,12),p('Payment by Interac e-Transfer',11,True),p(instructions(v))])
+    if v['paid_at'] and b.get('etransfer_agreed'):story.append(p('Received by Interac e-Transfer',10,True,align=2))
     if b['notes']:story.extend([Spacer(1,15),p('Payment instructions and notes',11,True),p(b['notes'])])
     def footer(canvas,doc):
         canvas.setFont('Helvetica',9);canvas.drawString(42,26,state+'   '+title)
@@ -158,13 +170,14 @@ def send_invoice(i:int,d:Delivery,r:Request):
     if not re.fullmatch(r"[a-zA-Z0-9_+.'%-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,63}",email):fail(400,'Enter one customer email')
     with db() as c:
         u=user(r,c,True);source(c,u,i);v=lookup(c,u,i,d.version)
-        if not v or v['status'] not in ('Draft','Sent'):fail(409,'Save an unpaid invoice first')
+        if not v or v['status'] not in ('Draft','Issued','Sent'):fail(409,'Save an unpaid invoice first')
         if not email_delivery.email_ready():fail(503,'Configure email delivery first')
         pdf=render(dict(v,status='Sent'))
         c.execute('UPDATE invoices SET sending=?,version=version+1 WHERE id=?',(int(time.time()),v['id']))
     ident=number(v['serial'])
     company=' '.join(v['body']['company_name'].split())
     message=f"Hello {v['body']['customer_name']},\n\nYour invoice {ident} from {company} is attached. The total is {cad(v['total'])} CAD, due {v['body']['due']}.\n\n{v['body']['contact']}"
+    if instructions(v):message+='\n\n'+instructions(v)
     try:
         email_delivery.send(email,f'{company} | Invoice {ident}',message,pdf=pdf,filename=ident+'.pdf')
     except Exception:
@@ -174,12 +187,30 @@ def send_invoice(i:int,d:Delivery,r:Request):
         c.execute("UPDATE invoices SET recipient=?,status='Sent',sent_at=CURRENT_TIMESTAMP,sending=0,updated_by=?,version=version+1 WHERE id=? AND version=?",(email,u['id'],v['id'],v['version']+1))
     return {'ok':True}
 
-@app.post('/api/invoices/{i}/paid')
-def paid(i:int,d:Revision,r:Request):
+@app.post('/api/invoices/{i}/issue')
+def issue(i:int,d:Revision,r:Request):
     with db() as c:
         u=user(r,c,True);source(c,u,i);v=lookup(c,u,i,d.version)
-        if not v or v['status']!='Sent':fail(409,'Only a sent invoice can be marked paid')
-        c.execute("UPDATE invoices SET status='Paid',paid_at=CURRENT_TIMESTAMP,version=version+1,updated_by=? WHERE id=?",(u['id'],v['id']))
+        if not v or v['status']!='Draft':fail(409,'Save a draft first')
+        c.execute("UPDATE invoices SET status='Issued',version=version+1,updated_by=? WHERE id=?",(u['id'],v['id']))
+    return {'ok':True}
+
+class Payment(Revision):
+    deposit_confirmed:bool=False
+    reference:str=Field(default='',max_length=80)
+    amount_cents:int|None=None
+
+@app.post('/api/invoices/{i}/paid')
+def paid(i:int,d:Payment,r:Request):
+    with db() as c:
+        u=user(r,c,True);source(c,u,i);v=lookup(c,u,i,d.version)
+        if not v or v['status'] not in ('Issued','Sent'):fail(409,'Issue or email the invoice before recording payment')
+        b=v['body']
+        if b.get('etransfer_agreed'):
+            if not d.deposit_confirmed or d.amount_cents!=v['total']:fail(400,'Verify the full deposit in the receiving bank account first')
+            b['payment_reference']=d.reference.strip()
+            b['payment_method']='Interac e-Transfer'
+        c.execute("UPDATE invoices SET body=?,status='Paid',paid_at=CURRENT_TIMESTAMP,version=version+1,updated_by=? WHERE id=?",(json.dumps(b),u['id'],v['id']))
     return {'ok':True}
 
 

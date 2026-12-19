@@ -21,7 +21,7 @@ function officeBoard(jobs){
     All:()=>true,Today:x=>x.scheduled?.slice(0,10)===day&&!finished(x.status),
     Assigned:x=>x.status==='Assigned',Underway:x=>['En route','On site','In progress'].includes(x.status),
     'On hold':x=>x.status==='On hold',Unassigned:x=>!x.tech&&!finished(x.status),
-    'Finished today':x=>['Completed','Closed'].includes(x.status)&&x.completed_at&&new Date(x.completed_at.replace(' ','T')+'Z').toLocaleDateString('sv-SE')===day,'Late':isLate,'Needs review':x=>x.status==='Completed','Ready to invoice':x=>x.status==='Closed'&&!x.invoiced,'Corrections':x=>x.correction&&!finished(x.status),Closed:x=>x.status==='Closed',Cancelled:x=>x.status==='Cancelled'
+    'Finished today':x=>['Completed','Closed'].includes(x.status)&&x.completed_at&&new Date(x.completed_at.replace(' ','T')+'Z').toLocaleDateString('sv-SE')===day,'Late':isLate,'Needs review':x=>x.status==='Completed','Not invoiced':x=>!x.invoiced,'Corrections':x=>x.correction&&!finished(x.status),Closed:x=>x.status==='Closed',Cancelled:x=>x.status==='Cancelled'
   };
   const tier=j=>j.correction&&!finished(j.status)?0:finished(j.status)?7:j.priority==='Emergency'?0:filters.Underway(j)?1:filters.Today(j)?2:j.status==='On hold'?3:!j.tech?4:j.scheduled?5:6;
   const sorted=[...jobs].sort((a,b)=>tier(a)-tier(b)||(finished(a.status)?-1:1)*(a.scheduled||'').localeCompare(b.scheduled||'')||b.id-a.id);
@@ -131,10 +131,8 @@ function officeJob(j,o,ops,prior,refresh,prevY){
   const shortcuts=summary.querySelector('.office-shortcuts');
   if(dispatch)add(shortcuts,'Edit assignment',()=>show('Dispatch'));
   if(files)shortcuts.append(files);
-  if(report){
-    shortcuts.append(report);
-    if(j.status==='Closed'||invoice)add(shortcuts,invoice?invoiceNo(invoice.serial)+' · '+invoice.status:'Create invoice',()=>openInvoice(j.id)).dataset.officeInvoice='1';
-  }
+  if(report)shortcuts.append(report);
+  add(shortcuts,invoice?invoiceNo(invoice.serial)+' · '+invoice.status:'Create invoice',()=>openInvoice(j.id)).dataset.officeInvoice='1';
   panel('Overview',officeReview(j,o,add,show),highlights);
   panel('Dispatch',dispatch,brief);
   panel('Work',tools,node('Work'),node('Equipment'));

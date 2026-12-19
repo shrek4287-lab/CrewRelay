@@ -7,7 +7,7 @@ from app import db
 import email_delivery
 
 class InvoiceTests(unittest.TestCase):
- def test_completed_only(self):
+ def test_any_stage(self):
   c=TestClient(app)
   def post(p,data,h=None,code=200):
    r=c.post('/api/'+p,json=data,headers=h or {})
@@ -30,15 +30,28 @@ class InvoiceTests(unittest.TestCase):
    return r
   draft=dict(issued='2026-12-19',due='2027-01-18',contact='Test Co',tax_rate='13.00',tax_label='Tax',version=0,
              lines=[dict(description='Labour',quantity='1.25',price='100.00'),dict(description='Parts',quantity='2',price='10.01')])
-  post(path,draft,a,409)
-  self.assertFalse(get('invoices').json())
-  with db() as conn:conn.execute("UPDATE jobs SET status='Completed' WHERE id=?",(j,))
-  post(path,draft,a,409)
-  job=get(f'jobs/{j}').json()
-  post(f'jobs/{j}/work',dict(status='Closed',version=job['version'],notes='',done=[],review='Reviewed'),a)
+  self.assertEqual(get('invoices').json()[0]['status'],'Not invoiced')
+  post(path,draft,t,403)
+  early=post('jobs',dict(customer=cust,title='Before dispatch',type='Service'),a)['id']
+  first=f'invoices/{early}'
+  post(first,dict(draft,etransfer_agreed=True),a,400)
+  e=post(first,dict(draft,etransfer_agreed=True,etransfer_email='deposit@example.test'),a)
+  post(first+'/issue',dict(version=e['version']),t,403)
+  post(first+'/issue',dict(version=e['version']),a)
+  issued=get(first).json()['invoice']
+  self.assertEqual(issued['status'],'Issued')
+  pay=dict(version=issued['version'],deposit_confirmed=True,amount_cents=issued['total'],reference='fixture')
+  post(first+'/paid',pay,t,403)
+  post(first+'/paid',dict(pay,amount_cents=1),a,400)
+  post(first+'/paid',dict(pay,deposit_confirmed=False),a,400)
+  post(first+'/paid',pay,a)
+  post(first+'/paid',pay,a,409)
+  self.assertEqual(get(first).json()['invoice']['body']['payment_reference'],'fixture')
+  self.assertEqual(get(f'jobs/{early}').json()['status'],'Unassigned')
+  self.assertTrue(get(first+'/pdf').content.startswith(b'%PDF'))
   get('invoices',t,403);get(path,t,403);get(path,b,404)
   post(path,dict(draft,due='2020-02-01'),a,400)
-  inv=post(path,draft,a)
+  inv=post(path,dict(draft,etransfer_agreed=True,etransfer_email="pay@example.test"),a)
   self.assertEqual(inv['total'],16387)
   self.assertEqual(get(f'jobs/{j}').json()['invoice_summary']['status'],'Draft')
   self.assertNotIn('invoice_summary',get(f'jobs/{j}',t).json())
@@ -59,12 +72,13 @@ class InvoiceTests(unittest.TestCase):
     mock.assert_called_once()
     self.assertEqual(mock.call_args.args[0],'sam@example.test')
     self.assertTrue(mock.call_args.kwargs['pdf'].startswith(b'%PDF'))
+    self.assertIn('pay@example.test',mock.call_args.args[2]);self.assertIn('INV-',mock.call_args.args[2])
     self.assertNotIn('private job notes',mock.call_args.args[2])
   inv=get(path).json()['invoice']
   self.assertEqual(inv['status'],'Sent')
   post(path,dict(draft,version=inv['version']),a,409)
-  post(path+'/paid',dict(version=inv['version']),a)
-  self.assertEqual(get('invoices').json()[0]['status'],'Paid')
+  post(path+'/paid',dict(version=inv['version'],amount_cents=inv['total'],deposit_confirmed=True),a)
+  self.assertEqual(get(path).json()['invoice']['status'],'Paid')
   self.assertTrue(get(path+'/pdf').content.startswith(b'%PDF'))
  def test_providers(self):
   with patch.dict(os.environ,dict(EMAIL_PROVIDER='resend',EMAIL_FROM='office@example.test',RESEND_API_KEY='placeholder')):

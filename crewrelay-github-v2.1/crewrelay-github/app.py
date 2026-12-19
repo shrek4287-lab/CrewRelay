@@ -48,6 +48,8 @@ with db() as c:
  if 'disabled' not in cols: c.execute('ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0')
  if 'shared' not in {r['name'] for r in c.execute('PRAGMA table_info(attachments)')}: c.execute('ALTER TABLE attachments ADD COLUMN shared INTEGER NOT NULL DEFAULT 0')
  # Additive migration: preserve all existing files and billing records.
+ if 'history_visible' not in {r['name'] for r in c.execute('PRAGMA table_info(attachments)')}:
+  c.execute('ALTER TABLE attachments ADD COLUMN history_visible INTEGER NOT NULL DEFAULT 0')
  if 'section_key' not in {r['name'] for r in c.execute('PRAGMA table_info(attachments)')}:
   c.execute("ALTER TABLE attachments ADD COLUMN section_key TEXT NOT NULL DEFAULT ''")
  if 'office_note' not in {r['name'] for r in c.execute('PRAGMA table_info(attachments)')}:
@@ -271,6 +273,24 @@ def customers(r:Request):
 def customer(v:Customer,r:Request):
  with db() as c:
   u=user(r,c,True); return {'id':c.execute('INSERT INTO customers(company,name,phone,email,address) VALUES(?,?,?,?,?)',(u['company'],v.name,v.phone,v.email,v.address)).lastrowid}
+def active_visit(c,u,customer):
+ return bool(c.execute("SELECT 1 FROM jobs WHERE company=? AND customer=? AND tech=? AND status NOT IN ('Closed','Completed','Cancelled') LIMIT 1",(u['company'],customer,u['id'])).fetchone())
+
+class HistoryAccess(BaseModel):
+ visible:bool
+
+@app.post('/api/attachments/{i}/history')
+def history_access(i:int,v:HistoryAccess,r:Request):
+ with db() as c:
+  u=user(r,c,True)
+  a=c.execute("SELECT * FROM attachments WHERE id=? AND mime LIKE 'image/%' AND shared=0",(i,)).fetchone()
+  if not a:fail(404,'Photo unavailable')
+  j=job(c,u,a['job'])
+  if v.visible and j['status'] not in ('Completed','Closed'):fail(409,'Complete the job first')
+  c.execute('UPDATE attachments SET history_visible=? WHERE id=?',(int(v.visible),i))
+  audit(c,u,j['id'],f"Customer history photo #{i} "+('enabled' if v.visible else 'restricted'))
+ return {'ok':True}
+
 @app.get('/api/customers/{i}/files')
 def customer_files(i:int,r:Request,before_id:int=0):
  # Office sees the whole customer archive. Assigned technicians retain their
@@ -282,17 +302,25 @@ def customer_files(i:int,r:Request,before_id:int=0):
   assigned="(j.tech=?)"
   if not office and not c.execute('SELECT 1 FROM jobs j WHERE company=? AND customer=? AND '+assigned,(co,i,uid)).fetchone():
    fail(404,'Customer not found')
-  sql='SELECT j.id,j.title,j.type,j.status,j.scheduled FROM jobs j WHERE j.company=? AND j.customer=?'
+  active=not office and active_visit(c,u,i)
+  sql='SELECT j.id,j.title,j.type,j.status,j.scheduled,j.checklist_name FROM jobs j WHERE j.company=? AND j.customer=?'
   args=[co,i]
   if not office:
-   sql+=' AND ('+assigned+" OR EXISTS(SELECT 1 FROM attachments a WHERE a.job=j.id AND a.shared=1 AND a.mime LIKE 'image/%'))"
+   sql+=' AND ('+assigned+(" OR j.status IN ('Completed','Closed')" if active else '')+" OR EXISTS(SELECT 1 FROM attachments a WHERE a.job=j.id AND a.shared=1 AND a.mime LIKE 'image/%'))"
    args.append(uid)
   if before_id>0: sql+=' AND j.id<?'; args.append(before_id)
   jobs=rows(c,sql+' ORDER BY j.id DESC LIMIT 21',args)
   more=len(jobs)>20; jobs=jobs[:20]
   for j in jobs:
    own=office or bool(c.execute('SELECT 1 FROM jobs j WHERE j.id=? AND '+assigned,(j['id'],uid)).fetchone())
-   j['files']=rows(c,'SELECT id,name,mime,shared,created_at,office_note,section_key FROM attachments WHERE job=?'+('' if own else " AND shared=1 AND mime LIKE 'image/%'")+' ORDER BY id DESC',(j['id'],))
+   past=active and j['status'] in ('Completed','Closed')
+   j['own']=own
+   if own or past:
+    j['equipment']=rows(c,'SELECT manufacturer,model,serial FROM equipment WHERE job=?',(j['id'],))
+   if own:j['notes']=c.execute('SELECT notes FROM jobs WHERE id=?',(j['id'],)).fetchone()[0]
+   files="SELECT id,name,mime,shared,created_at,office_note,section_key,history_visible FROM attachments WHERE job=?"
+   if not own:files+=" AND mime LIKE 'image/%' AND (shared=1"+(' OR history_visible=1' if past else '')+')'
+   j['files']=rows(c,files+' ORDER BY id DESC',(j['id'],))
    j['photo_count']=sum(a['mime'].startswith('image/') for a in j['files'])
   return {'customer':dict(customer),'jobs':jobs,'next_before_id':jobs[-1]['id'] if more else None}
 
@@ -307,10 +335,10 @@ def checktech(c,u,t):
 @app.get('/api/jobs')
 def jobs(r:Request):
  with db() as c:
-  u=user(r,c); data=rows(c,'''SELECT j.id,j.title,j.type,j.tech,j.scheduled,j.status,j.priority,j.scheduled_end,j.checklist_name,(SELECT id FROM attachments WHERE job=j.id AND mime LIKE 'image/%' AND (shared=1 OR ?='office' OR j.tech=?) ORDER BY id DESC LIMIT 1) photo_id,EXISTS(SELECT 1 FROM labor WHERE job=j.id AND uid=? AND departure IS NULL) my_open_clock,CASE WHEN ? = 'office' OR j.tech=? THEN customers.name ELSE NULL END customer_name,
+  u=user(r,c); data=rows(c,'''SELECT j.id,j.title,j.type,j.tech,j.scheduled,j.status,j.priority,j.scheduled_end,j.checklist_name,(SELECT id FROM attachments WHERE job=j.id AND mime LIKE 'image/%' AND (shared=1 OR ?='office' OR j.tech=?) ORDER BY id DESC LIMIT 1) photo_id,EXISTS(SELECT 1 FROM labor WHERE job=j.id AND uid=? AND departure IS NULL) my_open_clock,CASE WHEN ? = 'office' OR j.tech=? THEN customers.name ELSE NULL END customer_name, CASE WHEN ?='office' OR j.tech=? THEN j.customer END customer_id,
  CASE WHEN ?='office' OR j.tech=? THEN customers.address END address,
  CASE WHEN ?='office' OR j.tech=? THEN (SELECT COUNT(*) FROM attachments WHERE job=j.id AND office_note IS NOT NULL) ELSE 0 END office_photos,
- (SELECT COUNT(*) FROM attachments WHERE job=j.id AND mime LIKE 'image/%' AND (shared=1 OR ?='office' OR j.tech=?)) photo_count,users.name technician,COALESCE((SELECT ROUND(100.0*AVG(done)) FROM tasks WHERE job=j.id),0) progress FROM jobs j LEFT JOIN users ON j.tech=users.id LEFT JOIN customers ON j.customer=customers.id WHERE j.company=? ORDER BY j.scheduled,j.id''',(u['role'],u['id'],u['id'],u['role'],u['id'],u['role'],u['id'],u['role'],u['id'],u['role'],u['id'],u['company']))
+ (SELECT COUNT(*) FROM attachments WHERE job=j.id AND mime LIKE 'image/%' AND (shared=1 OR ?='office' OR j.tech=?)) photo_count,users.name technician,COALESCE((SELECT ROUND(100.0*AVG(done)) FROM tasks WHERE job=j.id),0) progress FROM jobs j LEFT JOIN users ON j.tech=users.id LEFT JOIN customers ON j.customer=customers.id WHERE j.company=? ORDER BY j.scheduled,j.id''',(u['role'],u['id'],u['id'])+(u['role'],u['id'])*5+(u['company'],))
   if u['role']=='tech':
    fixes={x['id']:x['correction'] for x in c.execute("SELECT id,correction FROM jobs WHERE company=? AND tech=? AND correction<>''",(u['company'],u['id']))}
    for row in data:
@@ -355,7 +383,7 @@ def detail(i:int,r:Request):
  with db() as c:
   u=user(r,c); j=job(c,u,i); d=dict(j); own=u['role']=='office' or j['tech']==u['id']; d['editable']=own
   d['revision']=c.execute('SELECT COALESCE(MAX(id),0) FROM activity WHERE company=? AND job=?',(u['company'],i)).fetchone()[0]
-  if u['role']=='office' and j['status'] in ('Completed','Closed'):
+  if u['role']=='office':
    invoice=c.execute('SELECT serial,status FROM invoices WHERE job=? AND company=?',(i,u['company'])).fetchone()
    d['invoice_summary']=dict(invoice) if invoice else None
   if u['role']=='office':d['reviews']=rows(c,'SELECT decision,reason,created,users.name FROM job_reviews JOIN users ON users.id=uid WHERE job=? ORDER BY job_reviews.rowid DESC',(i,))
@@ -435,7 +463,6 @@ def return_job(i:int,v:Correction,r:Request):
   u=user(r,c,True); j=job(c,u,i)
   if j['status']!='Completed' or j['version']!=v.version:fail(409,'Refresh and review this job again')
   if len(v.reason.strip())<3:fail(400,'Describe what needs correcting')
-  if c.execute('SELECT 1 FROM invoices WHERE job=?',(i,)).fetchone():fail(409,'Already invoiced')
   signed={key:j[key] for key in ('notes','signature','signed_at','signer','reading_values','exceptions')}
   signed['tasks']=rows(c,'SELECT * FROM tasks WHERE job=?',(i,))
   c.execute("INSERT INTO job_reviews(job,uid,decision,reason,version,signed_copy) VALUES(?,?,'returned',?,?,?)",(i,u['id'],v.reason.strip(),v.version,json.dumps(signed)))
@@ -498,7 +525,8 @@ def attachment(i:int,r:Request,preview:bool=False):
   u=user(r,c); a=c.execute('SELECT * FROM attachments WHERE id=?',(i,)).fetchone()
   if not a: fail(404,'Not found')
   j=job(c,u,a['job']);
-  if not a['shared'] and u['role']!='office' and j['tech']!=u['id']: fail(403,'Restricted attachment')
+  if not a['shared'] and u['role']!='office' and j['tech']!=u['id']:
+   if not (a['history_visible'] and a['mime'].startswith('image/') and j['status'] in ('Completed','Closed') and active_visit(c,u,j['customer'])):fail(403,'Restricted attachment')
   return FileResponse(DATA/'files'/a['path'],media_type=a['mime'],filename=a['name'],content_disposition_type='inline' if preview and a['mime'].startswith('image/') else 'attachment',headers={'X-Content-Type-Options':'nosniff','Cache-Control':'no-store'})
 @app.get('/api/activity')
 def activity(r:Request):

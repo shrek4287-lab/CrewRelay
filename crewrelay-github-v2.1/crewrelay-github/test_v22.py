@@ -114,6 +114,30 @@ class UpdateTests(unittest.TestCase):
         with patch.dict(os.environ,{'MAPS_EMBED_API_KEY':'browser-fixture'}):
             self.assertEqual(self.c.get('/api/maps/config',headers=lh).json(),{'embed_key':'browser-fixture'})
         self.assertIn('frame-src https://www.google.com',self.c.get('/app.html').headers['content-security-policy'])
+        self.assertEqual(next(j for j in self.c.get('/api/jobs',headers=lh).json() if j['id']==j2)['customer_id'],cust)
+        self.assertTrue(all(j['customer_id'] is None for j in self.c.get('/api/jobs',headers=uh).json()))
+        with db() as con:
+            con.execute("UPDATE jobs SET status='Closed',notes='private' WHERE id=?",(j1,))
+            con.execute("INSERT INTO equipment(job,manufacturer,model,serial) VALUES(?,?,?,?)",(j1,'Fixture','Model1','S123'))
+        permit=f'/api/attachments/{old}/history'
+        image=f'/api/attachments/{old}?preview=1'
+        def allow(h,visible=True):
+            return self.c.post(permit,json={'visible':visible},headers=h).status_code
+        self.assertEqual(allow(lh),403)
+        self.assertEqual(allow(other),404)
+        self.assertEqual(allow(owner),200)
+        earlier=self.c.get(path,headers=lh).json()['jobs'][1]
+        self.assertEqual(earlier['equipment'][0]['serial'],'S123')
+        self.assertNotIn('notes',earlier)
+        self.assertEqual(earlier['photo_count'],2)
+        self.assertEqual(self.c.get(image,headers=lh).content,PNG)
+        self.assertEqual(self.c.get(image,headers=uh).status_code,403)
+        self.assertEqual(allow(owner,False),200)
+        self.assertEqual(self.c.get(image,headers=lh).status_code,403)
+        self.assertEqual(allow(owner),200)
+        with db() as con:con.execute("UPDATE jobs SET tech=NULL WHERE id=?",(j2,))
+        self.assertEqual(self.c.get(image,headers=lh).status_code,403)
+        self.assertEqual(self.c.get(path,headers=lh).status_code,404)
         # Pagination preserves newer and older work without duplicate records.
         for n in range(20): self.post('/jobs',{'customer':cust,'title':'Additional job '+str(n),'type':'Service'},owner)
         first=self.c.get(path,headers=owner).json()
