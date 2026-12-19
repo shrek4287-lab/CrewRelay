@@ -164,3 +164,14 @@ form{scroll-margin-top:20px}
 .business-links{display:flex;flex-wrap:wrap;justify-content:center;gap:10px 22px;padding:18px 16px 90px;font-size:14px}
 .business-links a,.agreement a{color:#174d96;text-decoration:underline;text-underline-offset:3px}
 .agreement{font-size:14px;line-height:1.6;padding:13px 14px;background:#f0f6ff;border-radius:10px;margin:12px 0 18px}
+#work .reading-card{background:white;border:1px solid #ccdce7;border-radius:12px;margin:12px 0;overflow:hidden;min-width:0}
+#work .reading-card[open]{border-color:#689dcb}
+#work .reading-card summary{background:#eef5fb;color:#163c62;cursor:pointer;padding:15px 12px;font-weight:700;min-height:50px;overflow-wrap:anywhere}
+#work .reading-card summary small{float:right;color:#17624e;font-weight:650;white-space:nowrap}
+#work .reading-body{padding:0 14px 14px;overflow-wrap:anywhere}
+#work .reading-body input[type=text]{width:100%;min-width:0;font-size:16px}
+#work .shot-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin:12px 0 6px}
+#work .shot-actions button{margin:0;padding:10px 5px;min-height:46px;font-size:15px}
+.reading-images{display:flex;gap:8px;flex-wrap:wrap}
+.reading-images:not(:empty){margin-top:12px}
+.reading-images img{display:block;width:78px;height:78px;object-fit:cover;border-radius:8px}

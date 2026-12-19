@@ -292,7 +292,7 @@ function technicianGuide(j,o,ops,saved,refresh,prevY){
   const part=groups.Readings?.querySelector('#part'),asset=groups.Readings?.querySelector('#asset'),comment=groups.Readings?.querySelector('#comment');
   fold(panels.Work,'equipment','Equipment & service history',tool('Equipment'),groups.History,asset);
   fold(panels.Work,'parts','Materials · '+o.parts.length,groups.Parts,part);
-  if(groups.Readings)fold(panels.Work,'readings',readingsTitle(j),groups.Readings);
+  if(groups.Readings&&!j.reading_sections?.length)fold(panels.Work,'readings',readingsTitle(j),groups.Readings);
   const crew=document.createElement('section');crew.innerHTML='<h2>Job updates</h2>';
   if(comment)crew.append(comment);
   crew.append(groups.Records);panels.Crew.append(crew);
@@ -461,4 +461,71 @@ function checklistItems(tasks,editable){
 }
 function readingsTitle(j){
   return ['Service','Maintenance','Warranty'].includes(j.type)&&j.checklist_name?'Visit findings':'Commissioning readings';
+}
+
+// Keep measurements and checkmarks in the same versioned work submission.
+function readingCards(j,edit){
+  const groups=j.reading_sections||[];
+  if(!groups.length)return checklistItems(j.tasks,edit);
+  const paired=groups.length===j.tasks.length&&groups.every((g,n)=>g.title===j.tasks[n].phase);
+  const first=paired?j.tasks.findIndex(t=>!t.done):0;
+  const hint=edit?'<p class="muted">Photos save immediately to this job. Tap Save work for readings and checkmarks. Note any skipped checks and why in Work notes.</p>':'';
+  return (paired?'':checklistItems(j.tasks,edit))+hint+groups.map((g,n)=>{
+    const images=j.attachments.filter(a=>a.section_key===String(n));
+    const task=paired?j.tasks[n]:null;
+    const fields=g.fields.map(label=>edit?
+      '<label>'+esc(label)+'<input type="text" data-reading="'+esc(label)+'" maxlength="'+(['Manufacturer','Model','Serial number'].includes(label)?120:240)+'" value="'+esc(j.reading_values[label])+'"></label>':
+      '<p>'+esc(label)+' · <strong>'+esc(j.reading_values[label]||'Not recorded')+'</strong></p>').join('');
+    const check=task?checklistItems([{...task,phase:''}],edit):'';
+    const controls=edit?'<div class="shot-actions"><button type="button" data-shot="camera">Take photo</button><button type="button" class="secondary" data-shot="library">Choose photos</button></div><small role="status">Private · JPEG or PNG · 10 MB each</small>':'';
+    return '<details class="reading-card" data-section="'+n+'" '+(n===first?'open':'')+'><summary><span>'+esc(g.title)+'</span> <small>'+ (task?.done?'✓ · ':'')+'<span data-count>'+images.length+'</span> 📷</small></summary><div class="reading-body">'+fields+
+      '<div class="reading-images">'+images.map(a=>readingImage(a.id,g.title)).join('')+'</div>'+controls+check+'</div></details>';
+  }).join('');
+}
+function readingImage(id,label){
+  const url='/api/attachments/'+Number(id)+'?preview=1';
+  return '<a target="_blank" rel="noopener" href="'+url+'"><img loading="lazy" src="'+url+'" alt="'+esc(label)+' photo"></a>';
+}
+function setupReadings(j){
+  const work=$('#work');
+  if(!work||!j.reading_sections?.length)return;
+  // The legacy form stays available on jobs without a saved field list.
+  $('#commission')?.remove();
+  if(me.role==='office')main.querySelector('[data-group="Readings"]')?.remove();
+  for(const button of work.querySelectorAll('[data-shot]')){
+    button.onclick=()=>{
+      if(work.dataset.pending)return;
+      const picker=document.createElement('input');
+      picker.type='file';picker.accept='image/jpeg,image/png';
+      if(button.dataset.shot==='camera')picker.setAttribute('capture','environment');
+      else picker.multiple=true;
+      picker.onchange=async()=>{
+        if(!picker.files.length||work.dataset.pending||!work.isConnected)return;
+        const card=button.closest('details'),key=card.dataset.section;
+        const title=j.reading_sections[key].title,info=card.querySelector('[role=status]');
+        const dock=work.closest('.tech-guide'),shots=work.querySelectorAll('[data-shot]');
+        work.dataset.pending='1';shots.forEach(b=>b.disabled=true);
+        dock?.updateDock();
+        let saved=0;const failed=[];
+        try{
+          for(const file of picker.files){
+            info.textContent='Uploading '+file.name+'…';
+            try{
+              if(file.size>10485760)throw Error('Over 10 MB');
+              const fd=new FormData();fd.append('file',file);fd.append('section_key',key);
+              const a=await api('/jobs/'+j.id+'/attachments',fd);
+              saved++;
+              card.querySelector('.reading-images').insertAdjacentHTML('beforeend',readingImage(a.id,title));
+              card.querySelector('[data-count]').textContent=card.querySelectorAll('.reading-images a').length;
+              if(work.isConnected)main.querySelector('.grid.photos')?.insertAdjacentHTML('beforeend','<div><p>'+esc(a.name)+'</p>'+readingImage(a.id,title)+'</div>');
+            }catch(e){failed.push(file.name+' — '+e.message)}
+          }
+          info.textContent=saved+' saved to '+title+(failed.length?' · Retry failed files. '+failed.join(' · '):'');
+        }finally{
+          delete work.dataset.pending;shots.forEach(b=>b.disabled=false);dock?.updateDock();
+        }
+      };
+      picker.click();
+    };
+  }
 }

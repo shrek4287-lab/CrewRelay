@@ -58,7 +58,7 @@ class FieldTests(unittest.TestCase):
    self.assertNotIn('phone',browser.get('/api/jobs').json()[0])
    self.assertNotIn('clock_start',browser.get('/api/jobs').json()[0])
    public=TestClient(app).get('/api/public-checklists').json()
-   self.assertEqual(len(public),7)
+   self.assertEqual(len(public),9)
    for spec in public.values(): self.assertEqual(set(spec),{'name','tasks'})
    self.assertNotIn('Fixture Rd',str(public))
    post(office,path+'/dispatch',dict(tech=None),409)

@@ -67,3 +67,43 @@ CATALOG['warranty'] = template('Warranty visit', 'Warranty', [
     ['Claim reference', 'Fault or measurements', 'Repair outcome'])
 DEFAULTS = {item['kind']: key for key, item in CATALOG.items()}
 DEFAULTS['Installation'] = 'general'
+
+# One task per evidence card. Save a copy of these groups on each new job.
+def visit(name, groups):
+    spec = template(name, 'Maintenance', [(title, [task]) for title, task, fields in groups],
+                    [field for _, _, fields in groups for field in fields])
+    spec['sections'] = [dict(title=title, fields=fields) for title, _, fields in groups]
+    return spec
+
+PLATE = ('Rating plate', 'Verify model and serial number against the rating plate',
+         ['Manufacturer', 'Model', 'Serial number'])
+CO = ('Carbon monoxide (CO)', 'Document CO readings and where each sample was taken',
+      ['Ambient CO (ppm)', 'Flue CO (ppm)', 'Sample location, conditions and instrument mode'])
+PRESSURES = ('Pressure readings', 'Document applicable gas pressures and operating stage',
+             ['Inlet gas pressure (in. w.c.)', 'Manifold gas pressure (in. w.c.)', 'Operating stage'])
+REVIEW = ('Visit summary', 'Review equipment condition and next steps with the customer',
+          ['Final operating condition', 'Recommendations and follow-up'])
+CATALOG['furnace_maintenance'] = visit('Furnace maintenance', [
+    PLATE, CO,
+    ('Temperature rise', 'Record return air, supply air and temperature rise',
+     ['Return air (°F)', 'Supply air (°F)', 'Temperature rise (°F)']),
+    ('Motor amperage', 'Document motor current for each applicable motor',
+     ['Blower motor (A)', 'Inducer motor (A)', 'Other motor and current (A)']),
+    PRESSURES,
+    ('Static pressure', 'Document applicable air pressure measurements',
+     ['Return static (in. w.c.)', 'Supply static (in. w.c.)', 'Total external static (in. w.c.)']),
+    ('Maintenance performed', 'Document filter, blower, drainage, venting and safety checks',
+     ['Filter condition and size', 'Work performed and findings']), REVIEW])
+CATALOG['fireplace_maintenance'] = visit('Fireplace maintenance', [
+    PLATE, CO,
+    ('Glass and seal', 'Record whether glass was cleaned and document seal condition',
+     ['Glass cleaned or reason skipped', 'Glass and gasket condition']),
+    ('Firebox and media', 'Record cleaning and condition of the firebox, logs or media',
+     ['Firebox cleaning and media condition']),
+    ('Pilot and burner', 'Document ignition, pilot and burner observations',
+     ['Ignition and flame observations']),
+    ('Venting and safety', 'Document venting, barrier and safety control checks',
+     ['Venting and safety findings']),
+    PRESSURES,
+    ('Controls and fan', 'Record remote, switch and fan operation where fitted',
+     ['Control and fan findings']), REVIEW])

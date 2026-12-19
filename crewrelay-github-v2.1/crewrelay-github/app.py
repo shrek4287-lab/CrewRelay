@@ -33,7 +33,7 @@ with db() as c:
  CREATE TABLE IF NOT EXISTS activity(id INTEGER PRIMARY KEY,company INTEGER,job INTEGER,uid INTEGER,action TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP);
  CREATE TABLE IF NOT EXISTS attempts(key TEXT PRIMARY KEY,count INTEGER,until INTEGER);''')
 with db() as c:
- for name,default in [('checklist_name',''),('reading_fields','[]'),('priority','Normal'),('scheduled_end',''),('materials',''),('access_notes',''),('equipment_plan','')]:
+ for name,default in [('checklist_name',''),('reading_fields','[]'),('reading_sections','[]'),('reading_values','{}'),('plate_id',''),('priority','Normal'),('scheduled_end',''),('materials',''),('access_notes',''),('equipment_plan','')]:
   if name not in {r['name'] for r in c.execute('PRAGMA table_info(jobs)')}:
    c.execute(f"ALTER TABLE jobs ADD COLUMN {name} TEXT NOT NULL DEFAULT '{default}'")
  if 'phase' not in {r['name'] for r in c.execute('PRAGMA table_info(tasks)')}:
@@ -48,6 +48,8 @@ with db() as c:
  if 'disabled' not in cols: c.execute('ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0')
  if 'shared' not in {r['name'] for r in c.execute('PRAGMA table_info(attachments)')}: c.execute('ALTER TABLE attachments ADD COLUMN shared INTEGER NOT NULL DEFAULT 0')
  # Additive migration: preserve all existing files and billing records.
+ if 'section_key' not in {r['name'] for r in c.execute('PRAGMA table_info(attachments)')}:
+  c.execute("ALTER TABLE attachments ADD COLUMN section_key TEXT NOT NULL DEFAULT ''")
  if 'office_note' not in {r['name'] for r in c.execute('PRAGMA table_info(attachments)')}:
   c.execute("ALTER TABLE attachments ADD COLUMN office_note TEXT")
  if 'created_at' not in {r['name'] for r in c.execute('PRAGMA table_info(attachments)')}:
@@ -113,7 +115,35 @@ class Job(BaseModel):
  equipment_plan:str=Field(default='',max_length=5000)
 class Dispatch(BaseModel):
  tech:int|None=None; scheduled:str=''
+def reading_sections(j):
+ groups=json.loads(j['reading_sections'])
+ return groups or [dict(title=f,fields=[f]) for f in json.loads(j['reading_fields'])]
+
+def save_readings(c,u,j,values):
+ labels=json.loads(j['reading_fields'])
+ if not set(values)<=set(labels) or any(len(x)>240 or '\n' in x or '\r' in x for x in values.values()):
+  fail(400,'Invalid checklist reading')
+ previous=json.loads(j['reading_values'])
+ changed={k:values[k].strip() for k in labels if k in values and values[k].strip()!=previous.get(k,'')}
+ if not changed:return
+ previous.update(changed)
+ c.execute('UPDATE jobs SET reading_values=? WHERE id=?',(json.dumps(previous),j['id']))
+ body='\n'.join(k+': '+(v or 'Cleared') for k,v in changed.items())
+ c.execute("INSERT INTO field_records(job,uid,kind,body) VALUES(?,?,'commissioning',?)",(j['id'],u['id'],body))
+ audit(c,u,j['id'],'Checklist readings updated')
+ if 'Model' in changed or 'Serial number' in changed or 'Manufacturer' in changed:
+  plate=[previous.get(k,'') for k in ('Manufacturer','Model','Serial number')]
+  if any(len(x)>120 for x in plate): fail(400,'Equipment fields must be 120 characters or shorter')
+  if j['plate_id']:
+   c.execute('UPDATE equipment SET manufacturer=?,model=?,serial=? WHERE job=? AND id=?',(*plate,j['id'],j['plate_id']))
+  elif all(plate[1:]):
+   exists=c.execute('SELECT id FROM equipment WHERE job=? AND model=? AND serial=?',(j['id'],*plate[1:])).fetchone()
+   if not exists:
+    key=c.execute('INSERT INTO equipment(job,manufacturer,model,serial) VALUES(?,?,?,?)',(j['id'],*plate)).lastrowid
+    c.execute('UPDATE jobs SET plate_id=? WHERE id=?',(str(key),j['id']))
+
 class Work(BaseModel):
+ readings:dict[str,str]=Field(default_factory=dict)
  status:str; notes:str=Field(max_length=20000); done:list[int]; version:int
 class Equipment(BaseModel):
  manufacturer:str=Field(max_length=120); model:str=Field(max_length=120); serial:str=Field(max_length=120)
@@ -214,7 +244,7 @@ def customer_files(i:int,r:Request,before_id:int=0):
   more=len(jobs)>20; jobs=jobs[:20]
   for j in jobs:
    own=office or bool(c.execute('SELECT 1 FROM jobs j WHERE j.id=? AND '+assigned,(j['id'],uid)).fetchone())
-   j['files']=rows(c,'SELECT id,name,mime,shared,created_at,office_note FROM attachments WHERE job=?'+('' if own else " AND shared=1 AND mime LIKE 'image/%'")+' ORDER BY id DESC',(j['id'],))
+   j['files']=rows(c,'SELECT id,name,mime,shared,created_at,office_note,section_key FROM attachments WHERE job=?'+('' if own else " AND shared=1 AND mime LIKE 'image/%'")+' ORDER BY id DESC',(j['id'],))
    j['photo_count']=sum(a['mime'].startswith('image/') for a in j['files'])
   return {'customer':dict(customer),'jobs':jobs,'next_before_id':jobs[-1]['id'] if more else None}
 
@@ -264,7 +294,7 @@ def create(v:Job,r:Request):
   key=DEFAULTS[v.type] if v.checklist is None else v.checklist
   spec=CATALOG.get(key)
   if not spec or spec['kind']!=v.type: fail(400,'Choose a checklist that matches the job type')
-  c.execute('UPDATE jobs SET checklist_name=?,reading_fields=? WHERE id=?',(spec['name'],json.dumps(spec['fields']),i))
+  c.execute('UPDATE jobs SET checklist_name=?,reading_fields=?,reading_sections=? WHERE id=?',(spec['name'],json.dumps(spec['fields']),json.dumps(spec.get('sections',[])),i))
   c.executemany('INSERT INTO tasks(job,phase,label) VALUES(?,?,?)',[(i,x['phase'],x['label']) for x in spec['tasks']])
   audit(c,u,i,'Created'); return {'id':i}
 @app.get('/api/jobs/{i}')
@@ -278,8 +308,10 @@ def detail(i:int,r:Request):
   if own: d['customer_info']=dict(c.execute('SELECT * FROM customers WHERE id=?',(j['customer'],)).fetchone())
   else:
    for k in ('customer','instructions','notes','signature','signer','signed_at','materials','access_notes','equipment_plan'): d.pop(k,None)
+  d['reading_sections']=reading_sections(j) if own else []
+  d['reading_values']=json.loads(j['reading_values']) if own else {}
   d['reading_fields']=json.loads(d['reading_fields'])
-  d['tasks']=rows(c,'SELECT * FROM tasks WHERE job=? ORDER BY id',(i,)); d['equipment']=rows(c,'SELECT * FROM equipment WHERE job=?',(i,)) if own else []; d['attachments']=rows(c,'SELECT id,name,mime,shared,created_at,office_note FROM attachments WHERE job=?'+('' if own else " AND mime LIKE 'image/%' AND shared=1"),(i,)); return d
+  d['tasks']=rows(c,'SELECT * FROM tasks WHERE job=? ORDER BY id',(i,)); d['equipment']=rows(c,'SELECT * FROM equipment WHERE job=?',(i,)) if own else []; d['attachments']=rows(c,'SELECT id,name,mime,shared,created_at,office_note,section_key FROM attachments WHERE job=?'+('' if own else " AND mime LIKE 'image/%' AND shared=1"),(i,)); return d
 @app.post('/api/jobs/{i}/dispatch')
 def dispatch(i:int,v:Dispatch,r:Request):
  with db() as c:
@@ -310,6 +342,7 @@ def work(i:int,v:Work,r:Request):
   if not set(v.done)<=ids: fail(400,'Invalid checklist')
   if v.status in ('Completed','Cancelled') and c.execute('SELECT 1 FROM labor WHERE job=? AND departure IS NULL',(i,)).fetchone(): fail(409,'Close any open time entries first')
   if v.status=='Completed' and (set(v.done)!=ids or not j['signature']): fail(400,'Checklist and signature required')
+  if v.readings:save_readings(c,u,j,v.readings)
   for t in ids: c.execute('UPDATE tasks SET done=? WHERE id=?',(int(t in v.done),t))
   c.execute('UPDATE jobs SET status=?,notes=?,version=version+1 WHERE id=?',(v.status,v.notes,i)); audit(c,u,i,'Work updated: '+v.status)
  return {'ok':True}
@@ -331,14 +364,15 @@ def sign(i:int,v:Signature,r:Request):
   u=user(r,c); mutable(job(c,u,i,True)); c.execute('UPDATE jobs SET signature=?,signer=?,signed_at=CURRENT_TIMESTAMP,version=version+1 WHERE id=?',(v.image,v.signer,i)); audit(c,u,i,'Customer acknowledgment signed')
  return {'ok':True}
 @app.post('/api/jobs/{i}/attachments')
-async def upload(i:int,r:Request,file:UploadFile=File(...),share:bool=Form(False),reference:bool=Form(False),caption:str=Form('',max_length=400)):
+async def upload(i:int,r:Request,file:UploadFile=File(...),share:bool=Form(False),reference:bool=Form(False),caption:str=Form('',max_length=400),section_key:str=Form('',max_length=6)):
  with db() as c: u=user(r,c,reference); mutable(job(c,u,i,True))
  raw=await file.read(10*1024*1024+1)
  if len(raw)>10*1024*1024: fail(413,'10 MB limit')
  mime= 'image/png' if raw.startswith(b'\x89PNG\r\n\x1a\n') else 'image/jpeg' if raw.startswith(b'\xff\xd8\xff') else 'application/pdf' if raw.startswith(b'%PDF-') else None
  if not mime: fail(400,'PNG, JPEG or PDF only')
- if reference:
-  if share or not mime.startswith('image/'): fail(400,'Office photos must be private JPEG or PNG images')
+ if reference or section_key:
+  if reference and section_key:fail(400,'Choose only one photo category')
+  if share or not mime.startswith('image/'): fail(400,'Checklist and office photos must be private JPEG or PNG images')
   from io import BytesIO
   from PIL import Image
   try:
@@ -348,8 +382,16 @@ async def upload(i:int,r:Request,file:UploadFile=File(...),share:bool=Form(False
   except (OSError,ValueError,SyntaxError,Image.DecompressionBombError): fail(400,'Invalid or damaged photo')
  name=Path(file.filename or 'attachment').name[:180]; path=secrets.token_hex(24)
  with db() as c:
-  u=user(r,c,reference); mutable(job(c,u,i,True)); (DATA/'files'/path).write_bytes(raw); c.execute('INSERT INTO attachments(job,name,path,mime,shared,created_at,office_note) VALUES(?,?,?,?,?,CURRENT_TIMESTAMP,?)',(i,name,path,mime,int(share and mime.startswith('image/')),caption.strip() if reference else None)); audit(c,u,i,'Office jobsite photo added' if reference else 'Attachment added')
- return {'ok':True}
+  u=user(r,c,reference); j=job(c,u,i,True); mutable(j)
+  if section_key:
+   groups=reading_sections(j)
+   if section_key not in {str(n) for n in range(len(groups))}:fail(400,'Unknown checklist section')
+   title=groups[int(section_key)]['title']
+   name=(title.replace('/','-')+' - '+name)[:180]
+  (DATA/'files'/path).write_bytes(raw); c.execute('INSERT INTO attachments(job,name,path,mime,shared,created_at,office_note,section_key) VALUES(?,?,?,?,?,CURRENT_TIMESTAMP,?,?)',(i,name,path,mime,int(share and mime.startswith('image/')),caption.strip() if reference else None,section_key))
+  photo_id=c.execute('SELECT last_insert_rowid()').fetchone()[0]
+  audit(c,u,i,'Office jobsite photo added' if reference else (title+' photo added' if section_key else 'Attachment added'))
+ return {'ok':True,'id':photo_id,'name':name}
 @app.get('/api/attachments/{i}')
 def attachment(i:int,r:Request,preview:bool=False):
  with db() as c:
