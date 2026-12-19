@@ -1,4 +1,4 @@
-# CrewRelay HVAC — GitHub hosting edition v2.9
+# CrewRelay HVAC — GitHub hosting edition v3.0
 
 CrewRelay is a mobile-friendly field service management website for HVAC
 companies. This standalone release uses Python 3.12, FastAPI, SQLite, private
@@ -18,6 +18,10 @@ and email/password company accounts. Data is not synchronized between them.
 - One CAD $50/month per company subscription, a 30-day no-card trial,
   Stripe Checkout, customer portal and verified webhooks. Subscribing starts
   paid billing immediately, even if some local trial time remains.
+
+## v3.0 business pages
+
+Read [UPGRADE-v3.0.md](UPGRADE-v3.0.md) for public contact settings, installation and pre-launch checks.
 
 ## v2.9 office dispatch
 
@@ -75,7 +79,7 @@ app:app, so the billing and account routes are registered.
 GitHub Actions runs API integration tests and JS syntax checks on pushes and
 pull requests. It needs no Stripe secrets. To run locally:
 
-    .venv\Scripts\python -m unittest -v test_app test_ops test_billing test_security test_v22 test_v23 test_v27 test_invoices
+    .venv\Scripts\python -m unittest -v test_app test_ops test_billing test_security test_v22 test_v23 test_v27 test_invoices test_business
     node test_field.cjs
 
 Tests use temporary SQLite and simulated Stripe objects. The actual SDK

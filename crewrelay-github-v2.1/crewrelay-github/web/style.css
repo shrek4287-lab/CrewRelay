@@ -161,3 +161,6 @@ form{scroll-margin-top:20px}
 .dispatch-tabs button{padding:10px}
 .office-shortcuts button{flex:1 1 130px;min-height:46px}
 }
+.business-links{display:flex;flex-wrap:wrap;justify-content:center;gap:10px 22px;padding:18px 16px 90px;font-size:14px}
+.business-links a,.agreement a{color:#174d96;text-decoration:underline;text-underline-offset:3px}
+.agreement{font-size:14px;line-height:1.6;padding:13px 14px;background:#f0f6ff;border-radius:10px;margin:12px 0 18px}

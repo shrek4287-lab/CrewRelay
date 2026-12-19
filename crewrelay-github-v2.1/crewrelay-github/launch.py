@@ -257,6 +257,7 @@ def export(r:Request):
 @app.get('/api/public-config')
 def config():
     return {'billing_mode':billing.mode(),'registration':os.getenv('ALLOW_REGISTRATION','0' if billing.mode()=='live' else '1')=='1',
-      'support_email':os.getenv('SUPPORT_EMAIL',''), 'email_recovery':email_ready()}
+      'support_email':os.getenv('SUPPORT_EMAIL','').strip() or 'shrek4287@gmail.com',
+      'business_name':os.getenv('BUSINESS_NAME','').strip() or 'CrewRelay', 'email_recovery':email_ready()}
 
 app.router.routes[:]=[r for r in app.router.routes if not isinstance(r,Mount)]+[r for r in app.router.routes if isinstance(r,Mount)]

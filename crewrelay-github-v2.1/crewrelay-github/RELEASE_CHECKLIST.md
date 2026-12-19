@@ -18,7 +18,7 @@
 - [ ] Set monitoring and incident response for site, storage and billing errors
 - [ ] Load test expected company/crew volume; SQLite is single-instance
 - [ ] Independent security/privacy review and retention/deletion procedures
-- [ ] Legal terms, privacy policy, support and refund/cancellation policies
+- [ ] Review and approve the five business pages in UPGRADE-v3.0.md and test support, cancellations, corrections and deletion procedures
 - [ ] Confirm tax treatment and business information with qualified advisers
 - [ ] Set fresh live database, live product/price/key and new live webhook
 - [ ] Review all settings and enable public production registration
